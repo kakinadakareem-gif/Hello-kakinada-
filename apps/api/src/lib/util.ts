@@ -14,4 +14,6 @@ export const suffix = () => randomBytes(3).toString('hex')
 export async function uniqueSlug(base: string, taken: (s: string) => Promise<unknown>) { const b = slugify(base); if (!(await taken(b))) return b; for (;;) { const s = `${b}-${suffix()}`; if (!(await taken(s))) return s } }
 export const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400_000)
 export const inr = (p: number) => '₹' + (p / 100).toLocaleString('en-IN', { maximumFractionDigits: 2 })
+/* The calendar day in India, as the database's DATE type wants it. */
+export const istDay = (d = new Date()) => { const x = new Date(d.getTime() + 330 * 60_000); return new Date(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate())) }
 export const istHour = (d = new Date()) => new Date(d.getTime() + 330 * 60_000).getUTCHours()

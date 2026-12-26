@@ -35,7 +35,7 @@ for (const m of models) {
   const pk = m.primaryKey?.fields ?? [m.fields.find((f: any) => f.isId).name]
   out.push(`-- CreateTable\nCREATE TABLE \`${m.name}\` (\n${[...lines, '', ...keys, `    PRIMARY KEY (${q(pk)})`].join(',\n').replace(',\n,\n', ',\n\n')}\n) DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`)
 }
-mkdirSync('prisma/migrations/20261226000000_init', { recursive: true })
-writeFileSync('prisma/migrations/20261226000000_init/migration.sql', out.join('\n\n') + '\n\n-- AddForeignKey\n' + fks.join('\n') + '\n')
-writeFileSync('prisma/migrations/migration_lock.toml', 'provider = "mysql"\n')
+/* Without a target this only writes the full current schema to /tmp, to compare a hand-written migration against. The first migration itself is never rewritten. */
+const target = process.argv[2] ?? '/tmp/hk-full-schema'; if (target.includes('_init')) throw new Error('The first migration has already been applied'); mkdirSync(target, { recursive: true })
+writeFileSync(target + '/migration.sql', out.join('\n\n') + '\n\n-- AddForeignKey\n' + fks.join('\n') + '\n')
 console.log(models.length, 'tables,', fks.length, 'foreign keys')

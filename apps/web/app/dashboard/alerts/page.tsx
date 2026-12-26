@@ -1,0 +1,7 @@
+'use client'
+import Link from 'next/link'
+import { Loading, Note, useAction, useLoad } from '@/components/ui'
+import { api } from '@/lib/client'
+export default function P() { const l = useLoad<any[]>('/me/searches'), a = useAction(), act = async (f: () => Promise<any>) => { await a.run(f); l.reload() }; if (l.error) return <Note kind="error">{l.error}</Note>; if (!l.data) return <Loading />
+  return <><h1>Alerts</h1><p className="mt-2">We tell you when something new matches a search you saved.</p>{a.error && <Note kind="error">{a.error.message}</Note>}{!l.data.length && <p className="mt-5">Nothing saved yet. <Link className="link" href="/jobs-in-kakinada/">Search for jobs</Link> or <Link className="link" href="/search/">anything else</Link>, then choose “Tell me about new ones”.</p>}
+    {l.data.map((s) => <article key={s.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-line py-4"><h2 className="text-[1.1rem]"><Link className="link" href={`/search/?${new URLSearchParams(s.params)}`}>{s.name}</Link></h2><div className="flex items-center gap-4"><label className="flex items-center gap-2"><input type="checkbox" className="size-5" checked={s.alert} disabled={a.busy} onChange={(e) => { const alert = e.target.checked; act(() => api('PATCH', `/me/searches/${s.id}`, { alert })) }} />Tell me</label><button className="btn btn-red btn-sm" disabled={a.busy} onClick={() => act(() => api('DELETE', `/me/searches/${s.id}`))}>Remove</button></div></article>)}</> }

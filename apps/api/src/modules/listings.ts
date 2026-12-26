@@ -49,14 +49,19 @@ async function descendants(table: 'location' | 'category', slug: string): Promis
 const like = (v: string) => v.replace(/[%_\\]/g, '\\$&')
 const MODULES = ['BUSINESS', 'JOB', 'PROPERTY_SALE', 'PROPERTY_RENT', 'SERVICE', 'CLASSIFIED', 'EVENT', 'CANDIDATE'] as const
 const Search = Page.extend({ q: z.string().trim().max(100).optional(), category: z.string().optional(), location: z.string().optional(), module: z.enum(MODULES).optional(), jobType: z.string().optional(), workMode: z.string().optional(), propertyType: z.string().optional(), bedrooms: z.coerce.number().int().optional(), minPrice: z.coerce.number().optional(), maxPrice: z.coerce.number().optional(), featured: z.enum(['1']).optional(), owner: z.string().optional(), sort: z.enum(['recent', 'title', 'rating', 'price-asc', 'price-desc']).default('recent') })
-export async function search(q: z.infer<typeof Search>) {
+export const SearchQuery = Search
+export async function searchWhere(q: z.infer<typeof Search>) {
   const words = like(q.q ?? '').split(/\s+/).filter(Boolean).slice(0, 6)
   const where: Prisma.ListingWhereInput = { AND: [publicWhere(), ...words.map((w) => ({ OR: [{ title: { contains: w } }, { description: { contains: w } }, { contactName: { contains: w } }, { category: { name: { contains: w } } }, { location: { name: { contains: w } } }, { job: { company: { contains: w } } }] }))],
     ...(q.category && { categoryId: { in: await descendants('category', q.category) } }), ...(q.location && { locationId: { in: await descendants('location', q.location) } }), ...(q.module && { module: q.module }), ...(q.owner && { owner: { slug: q.owner } }), ...(q.featured && { featuredUntil: { gt: new Date() } }),
     ...((q.jobType || q.workMode) && { job: { ...(q.jobType && { jobType: q.jobType }), ...(q.workMode && { workMode: q.workMode }) } }), ...((q.propertyType || q.bedrooms) && { property: { ...(q.propertyType && { propertyType: q.propertyType }), ...(q.bedrooms && { bedrooms: { gte: q.bedrooms } }) } }),
     ...((q.minPrice != null || q.maxPrice != null) && { pricePaise: { ...(q.minPrice != null && { gte: BigInt(Math.round(q.minPrice * 100)) }), ...(q.maxPrice != null && { lte: BigInt(Math.round(q.maxPrice * 100)) }) } }) }
+  return where
+}
+export async function search(q: z.infer<typeof Search>) {
+  const where = await searchWhere(q)
   const orderBy: Prisma.ListingOrderByWithRelationInput[] = { recent: [{ featuredUntil: 'desc' as const }, { publishedAt: 'desc' as const }], title: [{ title: 'asc' as const }], rating: [{ ratingAvg: 'desc' as const }, { ratingCount: 'desc' as const }], 'price-asc': [{ pricePaise: 'asc' as const }], 'price-desc': [{ pricePaise: 'desc' as const }] }[q.sort]
-  const [items, total, free, cfg] = await Promise.all([db.listing.findMany({ where, orderBy: [...orderBy, { id: 'asc' }], ...skip(q), include: listingInclude() }), db.listing.count({ where }), freeBenefits(), setting('listing')])
+  const [items, total, free, cfg] = await Promise.all([db.listing.findMany({ where, orderBy: [...orderBy, { id: q.sort === 'recent' ? ('desc' as const) : ('asc' as const) }], ...skip(q), include: listingInclude() }), db.listing.count({ where }), freeBenefits(), setting('listing')])
   return paged(items.map((l) => view(l, { free, phonePublic: cfg.phoneVisibility === 'PUBLIC' })), total, q)
 }
 route('get', '/listings', { summary: 'Search published listings', access: 'public', query: Search, handler: ({ query }) => search(query) })
@@ -68,7 +73,7 @@ route('get', '/listings/:slug', { summary: 'One published listing by slug', acce
   const l = await db.listing.findFirst({ where: { slug: params.slug, ...publicWhere() }, include: listingInclude() }); if (!l) throw notFound('Listing')
   const [free, cfg, related, reviews] = await Promise.all([freeBenefits(), setting('listing'), db.listing.findMany({ where: { ...publicWhere(), categoryId: l.categoryId, id: { not: l.id } }, orderBy: [{ featuredUntil: 'desc' }, { publishedAt: 'desc' }], take: 4, include: listingInclude() }), db.review.findMany({ where: { listingId: l.id, status: 'APPROVED' }, orderBy: { createdAt: 'desc' }, take: 20, include: { user: { select: { name: true } } } })])
   const o = { free, phonePublic: cfg.phoneVisibility === 'PUBLIC' }
-  return { ...view(l, o), related: related.map((r) => view(r, o)), reviews: reviews.map((r) => ({ id: r.id, rating: r.rating, body: r.body, name: r.user.name, createdAt: r.createdAt })) }
+  return { ...view(l, o), related: related.map((r) => view(r, o)), reviews: reviews.map((r) => ({ id: r.id, rating: r.rating, body: r.body, reply: r.reply, repliedAt: r.repliedAt, name: r.user.name, createdAt: r.createdAt })) }
 } })
 route('get', '/vendors/:slug', { summary: 'Public profile of a listing owner', access: 'public', async handler({ params }) { const u = await db.user.findFirst({ where: { slug: params.slug, status: 'ACTIVE' } }); if (!u || !(await db.listing.count({ where: { ownerId: u.id, ...publicWhere() } }))) throw notFound('Profile'); return { name: u.name, slug: u.slug, bio: u.bio, verified: !!u.verifiedAt, memberSince: u.createdAt } } })
 
@@ -122,11 +127,13 @@ export async function setStatus(tx: any, l: { id: string; status: ListingStatus 
 }
 const mine = async (id: string, userId: string) => { const l = await db.listing.findFirst({ where: { id, ownerId: userId }, include: listingInclude() }); if (!l) throw notFound('Listing'); return l }
 
-route('get', '/me/listings', { summary: 'My listings, in every status', access: 'user', query: Page, async handler({ query, user }) { const where = { ownerId: user.id }; const [i, t, free] = await Promise.all([db.listing.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(query), include: { ...listingInclude(), _count: { select: { leads: true, visitors: true } } } }), db.listing.count({ where }), freeBenefits()]); return paged(i.map((l) => ({ ...view(l, { owner: true, free }), stats: { visitors: l._count.visitors, leads: l._count.leads } })), t, query) } })
+export const AREAS = { business: ['BUSINESS', 'SERVICE', 'CLASSIFIED', 'EVENT'], jobs: ['JOB', 'CANDIDATE'], property: ['PROPERTY_SALE', 'PROPERTY_RENT'] } as const
+route('get', '/me/listings', { summary: 'My listings, in every status', access: 'user', query: Page.extend({ area: z.enum(['business', 'jobs', 'property']).optional(), status: z.enum(['DRAFT', 'PENDING', 'CHANGES_REQUESTED', 'PUBLISHED', 'REJECTED', 'SUSPENDED', 'EXPIRED', 'ARCHIVED']).optional() }), async handler({ query, user }) { const where: Prisma.ListingWhereInput = { ownerId: user.id, ...(query.area && { module: { in: [...AREAS[query.area]] } }), ...(query.status && { status: query.status }) }; const [i, t, free] = await Promise.all([db.listing.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(query), include: { ...listingInclude(), _count: { select: { leads: true, visitors: true } } } }), db.listing.count({ where }), freeBenefits()]); return paged(i.map((l) => ({ ...view(l, { owner: true, free }), stats: { visitors: l._count.visitors, leads: l._count.leads } })), t, query) } })
 route('get', '/me/listings/:id', { summary: 'One of my listings, with its history', access: 'user', async handler({ params, user }) { const l = await mine(params.id, user.id); return { ...view(l, { owner: true, free: await freeBenefits() }), locationId: l.locationId, categoryId: l.categoryId, history: await db.listingStatusHistory.findMany({ where: { listingId: l.id }, orderBy: { createdAt: 'desc' }, select: { from: true, to: true, reason: true, createdAt: true } }) } } })
 route('post', '/me/listings', { summary: 'Submit a listing for approval', access: 'user', status: 201, body: ListingInput, async handler({ body, user }) {
   await hit(`listing:${user.id}`, 30, 3600)
   const cfg = await setting('listing'); if ((await db.listing.count({ where: { ownerId: user.id, status: 'PENDING' } })) >= cfg.maxPending) throw conflict('TOO_MANY_PENDING', 'You have too many listings waiting for approval.')
+  if (cfg.maxFreeListings) { const now = new Date(), n = await db.listing.count({ where: { ownerId: user.id, status: { in: ['PENDING', 'PUBLISHED', 'CHANGES_REQUESTED'] }, subscriptions: { none: { status: 'ACTIVE', endsAt: { gt: now } } } } }); if (n >= cfg.maxFreeListings) throw conflict('FREE_LIMIT', `You can have ${cfg.maxFreeListings} free listings. Take one down or upgrade one to add another.`) }
   const p = await prepare(body, user.id); checkPhotos(p.imageIds.length, await photoLimit())
   const slug = await uniqueSlug(body.title, (s) => db.listing.findUnique({ where: { slug: s } }))
   const l = await db.$transaction(async (tx) => { const l = await tx.listing.create({ data: { ...p.cols, slug, ownerId: user.id, status: 'PENDING', job: p.job && { create: p.job }, property: p.property && { create: p.property }, event: p.event && { create: p.event }, images: { create: p.imageIds.map((mediaId, sortOrder) => ({ mediaId, sortOrder })) } } }); await tx.listingStatusHistory.create({ data: { listingId: l.id, to: 'PENDING', actorId: user.id } }); return l })

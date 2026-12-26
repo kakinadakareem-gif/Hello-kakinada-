@@ -1,19 +1,27 @@
-import { mkdir, writeFile, rm } from 'node:fs/promises'
+import { access, mkdir, writeFile, rm } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { S3Client, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3'
+import { S3Client, PutObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3'
 import { env } from '../config.ts'
-export interface Storage { put(key: string, data: Buffer, mime: string): Promise<void>; remove(key: string): Promise<void>; url(key: string): string }
+export interface Storage { put(key: string, data: Buffer, mime: string): Promise<void>; remove(key: string): Promise<void>; has(key: string): Promise<boolean>; url(key: string): string }
 const local: Storage = {
   async put(key, data) { const p = join(resolve(env.UPLOAD_DIR), key); await mkdir(dirname(p), { recursive: true }); await writeFile(p, data) },
   async remove(key) { await rm(join(resolve(env.UPLOAD_DIR), key), { force: true }) },
+  async has(key) { try { await access(join(resolve(env.UPLOAD_DIR), key)); return true } catch { return false } },
   url: (key) => `${env.API_URL}/media/${key}`,
 }
-function s3(): Storage {
+export function s3(): Storage {
   const c = new S3Client({ region: 'auto', endpoint: env.S3_ENDPOINT, credentials: { accessKeyId: env.S3_ACCESS_KEY_ID, secretAccessKey: env.S3_SECRET_ACCESS_KEY }, forcePathStyle: true })
   return {
     async put(Key, Body, ContentType) { await c.send(new PutObjectCommand({ Bucket: env.S3_BUCKET, Key, Body, ContentType, CacheControl: 'public, max-age=31536000, immutable' })) },
     async remove(Key) { await c.send(new DeleteObjectCommand({ Bucket: env.S3_BUCKET, Key })) },
+    async has(Key) { try { await c.send(new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key })); return true } catch (e: any) { if (e?.$metadata?.httpStatusCode === 404) return false; throw e } },
     url: (key) => `${env.S3_PUBLIC_URL.replace(/\/$/, '')}/${key}`,
   }
 }
 export const storage: Storage = env.STORAGE_PROVIDER === 's3' ? s3() : local
+/* Writes a file, reads it back the way a visitor would, and removes it. */
+export async function checkStorage(t: Storage = storage) {
+  const key = `health/${Date.now()}.txt`, want = `ok ${key}`; await t.put(key, Buffer.from(want), 'text/plain')
+  try { if (!(await t.has(key))) throw new Error('The test file was not saved'); const r = await fetch(t.url(key), { signal: AbortSignal.timeout(10_000) }); if (!r.ok || (await r.text()) !== want) throw new Error(`Files are saved but cannot be opened at ${new URL(t.url(key)).origin} (HTTP ${r.status}). Turn on public access for the bucket.`) } finally { await t.remove(key) }
+  return env.STORAGE_PROVIDER === 's3' ? `Wrote, opened and removed a test file in ${env.S3_BUCKET}` : 'Photos are kept on this server’s own disk'
+}

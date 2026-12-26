@@ -7,3 +7,7 @@ uploads
 .expo
 *.log
 apps/api/src/generated
+wp-inspection/
+import-report.json
+url-report.json
+*.tsbuildinfo

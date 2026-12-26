@@ -3,20 +3,22 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState } from 'react'
 import { api, store, visitorKey } from '@/lib/client'
 import type { Listing } from '@/lib/types'
+import { track } from './analytics'
 import { Dialog, Field, Note, useAction, useMe } from './ui'
 type Cfg = { popupEnabled: boolean; popupDelaySec: number; popupReappearSec: number; engagedStaySec: number; consentText: string }
 function EnquiryForm({ l, type, cfg, onDone }: { l: Listing; type: 'ENQUIRY' | 'POPUP' | 'JOB_APPLICATION'; cfg: Cfg; onDone: () => void }) {
   const { me } = useMe(), a = useAction(), [ok, setOk] = useState(false)
   if (ok) return <><Note kind="ok">Sent. {l.contactName ?? 'The owner'} can now see your number and will contact you.</Note><button className="btn w-full" onClick={onDone}>Done</button></>
-  return <form noValidate className="grid gap-4" onSubmit={async (e) => { e.preventDefault(); const f = new FormData(e.currentTarget); if (await a.run(() => api('POST', `/listings/${l.id}/leads`, { type, visitorKey: visitorKey(), name: f.get('name'), phone: f.get('phone'), message: f.get('message') || undefined, consent: f.get('consent') === 'on' }))) { store.set('hk_lead_done', '1'); setOk(true) } }}>
+  return <form noValidate className="grid gap-4" onSubmit={async (e) => { e.preventDefault(); const f = new FormData(e.currentTarget); if (await a.run(() => api('POST', `/listings/${l.id}/leads`, { type, visitorKey: visitorKey(), name: f.get('name'), phone: f.get('phone'), message: f.get('message') || undefined, consent: f.get('consent') === 'on' }))) { store.set('hk_lead_done', '1'); track('lead_sent', { type, category: l.category.slug }); setOk(true) } }}>
     {a.error && a.error.code !== 'VALIDATION' && <Note kind="error">{a.error.message}</Note>}
     <Field label="Your name" error={a.fields.name}>{(p) => <input {...p} name="name" autoComplete="name" defaultValue={me?.name} />}</Field><Field label="Mobile number" error={a.fields.phone}>{(p) => <input {...p} name="phone" type="tel" inputMode="tel" autoComplete="tel" defaultValue={me?.mobile} />}</Field>
     {type !== 'POPUP' && <Field label={type === 'JOB_APPLICATION' ? 'Your experience, in a few lines' : 'Message (optional)'}>{(p) => <textarea {...p} name="message" maxLength={2000} />}</Field>}
     <label className="flex gap-3 text-[.93rem]"><input type="checkbox" name="consent" className="mt-1 size-5 shrink-0" /><span>{cfg.consentText}{a.fields.consent && <strong className="block text-brick">{a.fields.consent}</strong>}</span></label>
     <button className="btn" disabled={a.busy}>{type === 'JOB_APPLICATION' ? 'Send application' : 'Send enquiry'}</button></form>
 }
+function WriteTo({ l, onClose }: { l: Listing; onClose: () => void }) { const a = useAction(), router = useRouter(); return <Dialog title={`Write to ${l.owner.name}`} onClose={onClose}><form className="grid gap-4" onSubmit={async (e) => { e.preventDefault(); const r = await a.run(() => api('POST', '/me/messages', { listingId: l.id, body: new FormData(e.currentTarget).get('body') })); if (r) router.push(`/dashboard/messages/?with=${r.userId}`) }}>{a.error && <Note kind="error">{Object.values(a.fields)[0] ?? a.error.message}</Note>}<Field label="Message" hint="They see your name, but not your number.">{(p) => <textarea {...p} name="body" maxLength={4000} required />}</Field><button className="btn" disabled={a.busy}>Send message</button></form></Dialog> }
 export function ListingActions({ l }: { l: Listing }) {
-  const { me } = useMe(), router = useRouter(), [cfg, setCfg] = useState<Cfg>(), [open, setOpen] = useState<null | 'ENQUIRY' | 'POPUP' | 'JOB_APPLICATION'>(null), [phone, setPhone] = useState(l.phone), [saved, setSaved] = useState(false), a = useAction(), openRef = useRef(open); openRef.current = open
+  const { me } = useMe(), router = useRouter(), [cfg, setCfg] = useState<Cfg>(), [open, setOpen] = useState<null | 'ENQUIRY' | 'POPUP' | 'JOB_APPLICATION'>(null), [phone, setPhone] = useState(l.phone), [saved, setSaved] = useState(false), [msg, setMsg] = useState(false), a = useAction(), openRef = useRef(open); openRef.current = open
   useEffect(() => { api<Cfg>('GET', '/leads/config').then(setCfg).catch(() => {}) }, [])
   useEffect(() => { if (me) api<Listing[]>('GET', '/me/favourites').then((f) => setSaved(f.some((x) => x.id === l.id))).catch(() => {}) }, [me, l.id])
   useEffect(() => { api('POST', `/listings/${l.id}/track`, { visitorKey: visitorKey() }).catch(() => {}) }, [l.id])
@@ -26,13 +28,15 @@ export function ListingActions({ l }: { l: Listing }) {
     const last = Number(store.get('hk_popup_at') ?? 0), pop = cfg.popupEnabled && !store.get('hk_lead_done') && Date.now() - last > cfg.popupReappearSec * 1000 ? setTimeout(() => { if (!openRef.current && !document.querySelector('dialog[open]')) { store.set('hk_popup_at', String(Date.now())); setOpen('POPUP') } }, cfg.popupDelaySec * 1000) : undefined
     return () => { clearTimeout(stay); clearTimeout(pop) }
   }, [cfg, l.id])
-  const contact = async (type: 'CALL' | 'WHATSAPP') => { const w = type === 'WHATSAPP' ? window.open('', '_blank') : null, r = await a.run(() => api('POST', `/listings/${l.id}/contact`, { type, visitorKey: visitorKey() })); if (!r) return w?.close(); if (w) { w.opener = null; w.location.href = r.url } else setPhone(r.phone) }
+  const contact = async (type: 'CALL' | 'WHATSAPP') => { const w = type === 'WHATSAPP' ? window.open('', '_blank') : null, r = await a.run(() => api('POST', `/listings/${l.id}/contact`, { type, visitorKey: visitorKey() })); if (!r) return w?.close(); track('contact_opened', { type, category: l.category.slug }); if (w) { w.opener = null; w.location.href = r.url } else setPhone(r.phone) }
   return <div className="grid gap-3">
     {a.error && <Note kind="error">{a.error.message}</Note>}
     {l.phoneMasked && (phone ? <a className="btn text-[1.15rem]" href={`tel:${phone}`}>Call {phone.replace('+91', '')}</a> : <button className="btn" onClick={() => contact('CALL')} disabled={a.busy}>Show phone number</button>)}
     {l.hasWhatsapp && <button className="btn border-leaf! bg-leaf!" onClick={() => contact('WHATSAPP')} disabled={a.busy}>Ask on WhatsApp</button>}
     <button className="btn btn-line" disabled={!cfg} onClick={() => setOpen(l.job ? 'JOB_APPLICATION' : 'ENQUIRY')}>{l.job ? 'Apply here' : 'Send an enquiry'}</button>
+    <button className="btn btn-line" onClick={() => (me ? setMsg(true) : router.push(`/login/?next=/listing/${l.slug}/`))}>Write a message</button>
     <button className="link justify-self-start py-2 font-semibold" aria-pressed={saved} onClick={async () => { if (!me) return router.push(`/login/?next=/listing/${l.slug}/`); if (await a.run(async () => { await api(saved ? 'DELETE' : 'PUT', `/me/favourites/${l.id}`); return true })) setSaved(!saved) }}>{saved ? 'Saved. Remove it' : 'Save for later'}</button>
+    {msg && <WriteTo l={l} onClose={() => setMsg(false)} />}
     {open && cfg && <Dialog title={open === 'POPUP' ? 'Want them to call you?' : open === 'JOB_APPLICATION' ? 'Apply for this job' : 'Send an enquiry'} onClose={() => setOpen(null)}>{open === 'POPUP' && <p className="mb-4">Leave your number and we will pass it to {l.contactName ?? 'the owner'} for this listing only.</p>}<EnquiryForm l={l} type={open} cfg={cfg} onDone={() => setOpen(null)} />{open === 'POPUP' && <button className="link mt-3 py-2" onClick={() => setOpen(null)}>Skip</button>}</Dialog>}
   </div>
 }

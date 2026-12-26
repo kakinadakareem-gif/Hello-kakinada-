@@ -1,0 +1,11 @@
+/* Proves that every address Google knows still works on the new site.
+     npm run check:urls -- https://hellokakinada.in/sitemap_index.xml https://new.example.com
+   The first argument is the OLD sitemap (address or saved file; a plain list of addresses also works), the second the NEW site. Writes url-report.json. */
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+const [from, to] = process.argv.slice(2); if (!from || !to) throw new Error('Usage: check-urls <old sitemap address or file> <new site address>')
+const read = async (x: string) => existsSync(x) ? readFileSync(x, 'utf8') : (await fetch(x)).text(), base = to.replace(/\/$/, '')
+async function collect(x: string, depth = 0): Promise<string[]> { const t = await read(x), locs = [...t.matchAll(/<loc>\s*(?:<!\[CDATA\[)?([^<\]]+)/g)].map((m) => m[1].trim()); if (!locs.length) return t.split(/\s+/).filter((l) => /^https?:/.test(l)); return depth < 3 && /<sitemapindex/.test(t) ? (await Promise.all(locs.map((l) => collect(l, depth + 1)))).flat() : locs }
+const paths = [...new Set((await collect(from)).map((u) => { const x = new URL(u); return x.pathname + x.search }))], out: { path: string; result: string; to?: string }[] = []
+const one = async (path: string) => { try { const a = await fetch(base + path, { redirect: 'manual' }); if (a.status === 200) return out.push({ path, result: 'ok' }); const l = a.headers.get('location'); if (![301, 308].includes(a.status) || !l) return out.push({ path, result: `HTTP ${a.status}` }); const b = await fetch(new URL(l, base)); out.push({ path, result: b.ok ? 'redirect' : `redirects to a page that answers ${b.status}`, to: l }) } catch (e: any) { out.push({ path, result: e.message }) } }
+for (let i = 0; i < paths.length; i += 8) await Promise.all(paths.slice(i, i + 8).map(one))
+const n = (r: string) => out.filter((x) => x.result === r).length, bad = out.filter((x) => !['ok', 'redirect'].includes(x.result)); writeFileSync('url-report.json', JSON.stringify({ checked: out.length, same: n('ok'), redirected: n('redirect'), broken: bad }, null, 2)); console.log(`${out.length} addresses: ${n('ok')} the same, ${n('redirect')} redirected, ${bad.length} broken`); for (const b of bad.slice(0, 30)) console.log(b.result, b.path); process.exit(bad.length ? 1 : 0)

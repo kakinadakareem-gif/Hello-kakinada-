@@ -16,6 +16,9 @@ import './modules/leads.ts'
 import './modules/payments.ts'
 import './modules/whatsapp.ts'
 import './modules/admin.ts'
+import './modules/owner.ts'
+import { burst } from './jobs.ts'
+import { safeEqual } from './lib/crypto.ts'
 export const app = express()
 app.set('trust proxy', env.TRUST_PROXY); app.disable('x-powered-by')
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' }, contentSecurityPolicy: { directives: { scriptSrc: ["'self'"], upgradeInsecureRequests: isProd ? [] : null } } }))
@@ -24,6 +27,8 @@ app.use(cors({ origin: [env.WEB_URL, env.ADMIN_URL].map((u) => new URL(u).origin
 app.get('/health', async (_q, res) => { try { await db.$queryRaw`SELECT 1`; res.json({ ok: true }) } catch { res.status(503).json({ ok: false }) } })
 if (env.STORAGE_PROVIDER === 'local') app.use('/media', express.static(resolve(env.UPLOAD_DIR), { immutable: true, maxAge: '1y', index: false, dotfiles: 'deny' }))
 app.use(express.json({ limit: '1mb', verify: (req: any, _r, buf) => { if (req.originalUrl.startsWith('/v1/webhooks/')) req.rawBody = Buffer.from(buf) } })); app.use(cookieParser())
+/* Lets a hosting cron job that can only open a web address do the background work. */
+app.post('/internal/burst', async (req, res) => { if (!env.CRON_SECRET || !safeEqual(req.get('x-cron-secret') ?? '', env.CRON_SECRET)) throw new ApiError(401, 'UNAUTHENTICATED', 'Not allowed.'); res.json(await burst(45_000)) })
 app.get('/v1/openapi.json', (_q, res) => { res.json(openapi()) })
 const ui = dirname(createRequire(import.meta.url).resolve('swagger-ui-dist/package.json'))
 app.get('/docs/init.js', (_q, res) => { res.type('js').send("window.ui=SwaggerUIBundle({url:'/v1/openapi.json',dom_id:'#ui'})") })

@@ -7,10 +7,13 @@
     "generate": "prisma generate",
     "dev": "tsx watch src/server.ts",
     "worker": "tsx src/worker.ts",
+    "cron": "tsx src/cron.ts",
     "start": "tsx src/server.ts",
     "migrate": "prisma migrate deploy",
     "migrate:sql": "tsx scripts/apply-migrations.ts",
     "seed": "tsx prisma/seed.ts",
+    "check:urls": "tsx scripts/check-urls.ts",
+    "photos:move": "tsx scripts/move-photos.ts",
     "import:wp": "tsx scripts/import-wordpress.ts",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 test/*.test.ts"

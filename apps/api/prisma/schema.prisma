@@ -47,6 +47,10 @@ model User {
   pushTokens       PushToken[]
   ads              Advertisement[]
   waContact        WaContact?
+  credits          PlanCredit[]
+  savedSearches    SavedSearch[]
+  sentMessages     Message[]  @relation("sent")
+  receivedMessages Message[]  @relation("received")
 
   @@index([createdAt])
 }
@@ -119,10 +123,29 @@ model OtpChallenge {
   ticketHash  String?    @unique @db.VarChar(64)
   consumedAt  DateTime?
   sendStatus  String     @default("PENDING") @db.VarChar(20)
+  /// The SMS company's own id for the message, and what it later reported
+  providerRef String?    @db.VarChar(80)
+  deliveryStatus String? @db.VarChar(40)
+  deliveredAt DateTime?
   ip          String?    @db.VarChar(64)
   createdAt   DateTime   @default(now())
 
   @@index([mobile, purpose, createdAt])
+  @@index([providerRef])
+}
+
+/// What happened to each code, never the code itself
+model OtpEvent {
+  id          String   @id @default(cuid())
+  challengeId String?
+  mobile      String   @db.VarChar(20)
+  event       String   @db.VarChar(30)
+  detail      String?  @db.Text
+  ip          String?  @db.VarChar(64)
+  createdAt   DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([mobile, createdAt])
 }
 
 /// Short-lived proof used between login steps (legacy account linking, Google sign-up, admin second step)
@@ -266,8 +289,13 @@ model Listing {
   leads         Lead[]
   visitors      ListingVisitor[]
   subscriptions Subscription[]
+  daily         ListingDaily[]
+  messages      Message[]
 
   @@index([status, module, publishedAt])
+  /// The order visitors see: featured first, then newest
+  @@index([status, featuredUntil, publishedAt])
+  @@index([categoryId, status, featuredUntil, publishedAt])
   @@index([categoryId, status])
   @@index([ownerId])
   @@index([expiresAt])
@@ -375,6 +403,9 @@ model Review {
   rating    Int
   body      String?          @db.Text
   status    ModerationStatus @default(PENDING)
+  /// The listing owner's public answer
+  reply     String?          @db.Text
+  repliedAt DateTime?
   createdAt DateTime         @default(now())
   listing   Listing          @relation(fields: [listingId], references: [id], onDelete: Cascade)
   user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -431,6 +462,46 @@ model ListingVisitor {
   @@unique([listingId, visitorKey])
 }
 
+/// Appearances per day (India time), so owners can see a trend
+model ListingDaily {
+  listingId String
+  day       DateTime @db.Date
+  views     Int      @default(0)
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@id([listingId, day])
+}
+
+/// Private messages between a member and a listing owner
+model Message {
+  id          String    @id @default(cuid())
+  senderId    String
+  recipientId String
+  listingId   String?
+  body        String    @db.Text
+  readAt      DateTime?
+  createdAt   DateTime  @default(now())
+  sender      User      @relation("sent", fields: [senderId], references: [id], onDelete: Cascade)
+  recipient   User      @relation("received", fields: [recipientId], references: [id], onDelete: Cascade)
+  listing     Listing?  @relation(fields: [listingId], references: [id], onDelete: SetNull)
+
+  @@index([recipientId, readAt])
+  @@index([senderId, recipientId, createdAt])
+}
+
+model SavedSearch {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  params    Json
+  alert     Boolean  @default(true)
+  checkedAt DateTime @default(now())
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([alert, checkedAt])
+}
+
 model Lead {
   id           String     @id @default(cuid())
   listingId    String
@@ -445,8 +516,11 @@ model Lead {
   engagement   Engagement @default(VIEW)
   status       LeadStatus @default(NEW)
   consentText  String?    @db.Text
+  /// PENDING, FORWARDED (the sheet confirmed it), FAILED, NOT_CONFIGURED or NOT_NEEDED (contact taps)
   forwardState String     @default("PENDING") @db.VarChar(20)
   forwardedAt  DateTime?
+  forwardAttempts Int     @default(0)
+  forwardError String?    @db.Text
   anonymisedAt DateTime?
   createdAt    DateTime   @default(now())
   listing      Listing    @relation(fields: [listingId], references: [id], onDelete: Cascade)
@@ -454,6 +528,7 @@ model Lead {
 
   @@index([ownerId, createdAt])
   @@index([listingId, visitorKey, type])
+  @@index([forwardState, createdAt])
 }
 
 model LeadActivity {
@@ -479,6 +554,23 @@ model SubscriptionPlan {
   active       Boolean @default(true)
   sortOrder    Int     @default(0)
   subscriptions Subscription[]
+  credits      PlanCredit[]
+}
+
+/// Listing places a member already paid for but has not used, brought over from the old site or given by staff
+model PlanCredit {
+  id           String   @id @default(cuid())
+  userId       String
+  planId       String
+  remaining    Int
+  durationDays Int
+  source       String   @db.VarChar(40)
+  note         String?  @db.Text
+  createdAt    DateTime @default(now())
+  user         User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan         SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+
+  @@index([userId])
 }
 
 enum SubscriptionStatus {
@@ -530,6 +622,8 @@ model Payment {
   providerOrderId String        @unique
   providerPaymentId String?     @unique
   failureReason   String?       @db.Text
+  /// When we last asked the gateway about an unfinished payment
+  checkedAt       DateTime?
   paidAt          DateTime?
   createdAt       DateTime      @default(now())
   user            User          @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -889,6 +983,16 @@ model Redirect {
   toPath    String   @db.Text
   hits      Int      @default(0)
   createdAt DateTime @default(now())
+}
+
+/// Everything the old site knew about a record, kept word for word so nothing is lost in the move
+model LegacyRecord {
+  entity    String   @db.VarChar(30)
+  legacyId  String   @db.VarChar(60)
+  data      Json
+  createdAt DateTime @default(now())
+
+  @@id([entity, legacyId])
 }
 
 model LegacyMap {

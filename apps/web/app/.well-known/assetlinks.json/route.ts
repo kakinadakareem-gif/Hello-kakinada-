@@ -1,0 +1,3 @@
+/* Lets Android open listing links in the app. Set ANDROID_SHA256 to the signing fingerprint shown in Play Console (several may be separated by commas). */
+export const dynamic = 'force-dynamic'
+export const GET = () => { const prints = (process.env.ANDROID_SHA256 ?? '').split(',').map((x) => x.trim()).filter(Boolean); return prints.length ? Response.json([{ relation: ['delegate_permission/common.handle_all_urls'], target: { namespace: 'android_app', package_name: process.env.ANDROID_PACKAGE ?? 'in.hellokakinada.app', sha256_cert_fingerprints: prints } }]) : new Response('Not set up', { status: 404 }) }

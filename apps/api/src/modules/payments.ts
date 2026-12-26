@@ -86,7 +86,24 @@ if (env.PAYMENT_PROVIDER === 'mock') route('post', '/dev/pay/:paymentId', { summ
   await handlePaymentWebhook(raw, hmac(raw, MOCK_SECRET), `evt_${pp.id}`); return { providerPaymentId: pp.id }
 } })
 
+/* Webhooks can be missed. This asks the gateway about every payment left open, and about refunds it did not answer clearly. */
+export async function reconcile(now = new Date()) {
+  if (!payments) return
+  const hourAgo = new Date(now.getTime() - 3600_000), open = await db.payment.findMany({ where: { provider: payments.name, createdAt: { gt: addDays(now, -7), lt: new Date(now.getTime() - 600_000) }, status: { in: ['CREATED', 'FAILED'] }, OR: [{ checkedAt: null }, { checkedAt: { lt: hourAgo } }] }, take: 30, orderBy: { createdAt: 'asc' } })
+  for (const p of open) {
+    await db.payment.update({ where: { id: p.id }, data: { checkedAt: now } })
+    try { const good = (await payments.orderPayments(p.providerOrderId)).find((x) => x.status === 'captured'); if (good) { await settle(good); console.log(`Payment ${p.id} was settled by reconciliation`) } } catch (e: any) { console.error(`Reconciling payment ${p.id}: ${e.message}`) }
+  }
+  await db.payment.updateMany({ where: { provider: payments.name, status: 'CREATED', createdAt: { lt: addDays(now, -7) } }, data: { status: 'FAILED', failureReason: 'The checkout was never completed' } })
+  for (const r of await db.refund.findMany({ where: { status: 'PENDING', createdAt: { lt: new Date(now.getTime() - 300_000) }, payment: { provider: payments.name } }, include: { payment: true }, take: 20 })) try {
+    const x = (await payments.refunds(r.payment.providerPaymentId!)).find((y) => y.id === r.providerRefundId || y.key === r.id); if (!x) continue
+    if (!r.providerRefundId) await db.refund.update({ where: { id: r.id }, data: { providerRefundId: x.id } }); if (x.status !== 'pending') await finishRefund(x.id, x.status === 'processed')
+  } catch (e: any) { console.error(`Reconciling refund ${r.id}: ${e.message}`) }
+}
+
 // ───────────── Admin money ─────────────
+/* After a plan ends early, the listing stays on top only for as long as another active plan pays for it. */
+async function keepFeatured(tx: any, listingId: string) { const subs = await tx.subscription.findMany({ where: { listingId, status: 'ACTIVE', endsAt: { gt: new Date() } }, orderBy: { endsAt: 'desc' } }), top = subs.find((s: any) => json<any>(s.benefits, {}).topOfCategory); await tx.listing.update({ where: { id: listingId }, data: { featuredUntil: top?.endsAt ?? null } }) }
 async function finishRefund(providerRefundId: string, ok: boolean) {
   const r = await db.refund.findUnique({ where: { providerRefundId } }); if (!r || r.status !== 'PENDING') return
   await db.$transaction(async (tx) => {
@@ -94,7 +111,7 @@ async function finishRefund(providerRefundId: string, ok: boolean) {
     const p = await tx.payment.findUniqueOrThrow({ where: { id: r.paymentId } }), refunded = ok ? p.refundedPaise : p.refundedPaise - r.amountPaise
     await tx.payment.update({ where: { id: p.id }, data: { refundedPaise: refunded, status: refunded >= p.amountPaise ? 'REFUNDED' : refunded > 0 ? 'PARTIALLY_REFUNDED' : 'PAID' } })
     if (ok && refunded >= p.amountPaise) {
-      if (p.subscriptionId) { const s = await tx.subscription.update({ where: { id: p.subscriptionId }, data: { status: 'CANCELLED', cancelledAt: new Date() } }); const left = await tx.subscription.findFirst({ where: { listingId: s.listingId, status: 'ACTIVE', endsAt: { gt: new Date() } }, orderBy: { endsAt: 'desc' } }); await tx.listing.update({ where: { id: s.listingId }, data: { featuredUntil: left && json<any>(left.benefits, {}).topOfCategory ? left.endsAt : null } }) }
+      if (p.subscriptionId) { const s = await tx.subscription.update({ where: { id: p.subscriptionId }, data: { status: 'CANCELLED', cancelledAt: new Date() } }); await keepFeatured(tx, s.listingId) }
       if (p.advertisementId) await tx.advertisement.update({ where: { id: p.advertisementId }, data: { status: 'ENDED' } })
     }
     if (ok) await notify({ userId: p.userId, type: 'PAYMENT', title: 'Refund processed', body: `${inr(r.amountPaise)} was refunded for receipt ${p.receiptNo}.`, link: '/dashboard/payments/', dedupeKey: `refund:${r.id}` }, tx)
@@ -115,6 +132,30 @@ route('post', '/admin/payments/:id/refund', { tag: 'admin payments', summary: 'R
   catch (e: any) { throw new ApiError(502, 'REFUND_UNCLEAR', `The gateway did not confirm the refund (${e.message}). It is marked as pending. Check the gateway dashboard before trying again.`) }
 } })
 const PlanIn = z.object({ key: z.string().regex(/^[a-z0-9-]+$/), name: z.string().min(2), description: z.string().nullish(), pricePaise: z.number().int().min(0), durationDays: z.number().int().min(1).max(3650), highlight: z.boolean().default(false), active: z.boolean().default(true), sortOrder: z.number().int().default(0), benefits: z.object({ maxPhotos: z.number().int().min(0).max(30), whatsappButton: z.boolean(), topOfCategory: z.boolean(), businessHours: z.boolean(), socialLinks: z.boolean(), leadReport: z.boolean(), prioritySupport: z.boolean(), verificationIncluded: z.boolean() }) })
+const subWhere = (q: any) => ({ ...(q.status && { status: q.status }), ...(q.q && { OR: [{ listing: { title: { contains: q.q } } }, { listing: { owner: { name: { contains: q.q } } } }] }) })
+route('get', '/admin/subscriptions', { tag: 'admin payments', summary: 'Every plan bought or given', access: 'payments.read', query: Page.extend({ status: z.enum(['PENDING', 'ACTIVE', 'EXPIRED', 'CANCELLED']).optional(), q: z.string().optional() }), async handler({ query: q }) {
+  const where = subWhere(q), [i, t, g] = await Promise.all([db.subscription.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(q), include: { plan: { select: { name: true } }, listing: { select: { id: true, title: true, slug: true, owner: { select: { name: true, mobile: true } } } }, payment: { select: { receiptNo: true, amountPaise: true, status: true } } } }), db.subscription.count({ where }), db.subscription.groupBy({ by: ['status'], _count: true })])
+  return { ...paged(i, t, q), counts: Object.fromEntries(g.map((x) => [x.status, x._count])) }
+} })
+/* A plan without a payment. It is always marked as given, so it can never pass for revenue. */
+async function give(tx: any, listing: { id: string; featuredUntil: Date | null }, plan: { id: string; benefits: any }, days: number) {
+  const now = new Date(), cur = await tx.subscription.findFirst({ where: { listingId: listing.id, planId: plan.id, status: 'ACTIVE', endsAt: { gt: now } }, orderBy: { endsAt: 'desc' } }), startsAt = cur?.endsAt ?? now, endsAt = addDays(startsAt, days)
+  const s = await tx.subscription.create({ data: { listingId: listing.id, planId: plan.id, status: 'ACTIVE', startsAt, endsAt, benefits: json(plan.benefits, {}) } })
+  if (json<any>(plan.benefits, {}).topOfCategory && (!listing.featuredUntil || listing.featuredUntil < endsAt)) await tx.listing.update({ where: { id: listing.id }, data: { featuredUntil: endsAt } })
+  return s
+}
+route('post', '/admin/subscriptions', { tag: 'admin payments', summary: 'Give a listing a plan free of charge', access: 'plans.write', status: 201, body: z.object({ listingId: z.string(), planId: z.string(), days: z.number().int().min(1).max(3650), reason: z.string().trim().min(5) }), async handler({ req, body }) {
+  const [l, p] = await Promise.all([db.listing.findUnique({ where: { id: body.listingId } }), db.subscriptionPlan.findUnique({ where: { id: body.planId } })]); if (!l) throw notFound('Listing'); if (!p) throw notFound('Plan')
+  return db.$transaction(async (tx) => { const s = await give(tx, l, p, body.days); await audit(req, 'subscription.give', 'Subscription', s.id, body, tx); await notify({ userId: l.ownerId, type: 'SUBSCRIPTION', title: `${p.name} was added to your listing`, body: `“${l.title}” has it until ${s.endsAt.toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata' })}, free of charge.`, link: '/dashboard/listings/' }, tx); return { id: s.id } })
+} })
+route('post', '/admin/subscriptions/:id/end', { tag: 'admin payments', summary: 'End a plan now', access: 'plans.write', body: z.object({ reason: z.string().trim().min(5) }), async handler({ req, params, body }) {
+  await db.$transaction(async (tx) => { if (!(await tx.subscription.updateMany({ where: { id: params.id, status: 'ACTIVE' }, data: { status: 'CANCELLED', cancelledAt: new Date() } })).count) throw conflict('NOT_ACTIVE', 'This plan is not active.'); const s = await tx.subscription.findUniqueOrThrow({ where: { id: params.id } }); await keepFeatured(tx, s.listingId); await audit(req, 'subscription.end', 'Subscription', s.id, body, tx) })
+} })
+route('get', '/me/credits', { tag: 'payments', summary: 'Listing places I already paid for and have not used', access: 'user', async handler({ user }) { return (await db.planCredit.findMany({ where: { userId: user.id, remaining: { gt: 0 } }, include: { plan: { select: { name: true } } } })).map((c) => ({ id: c.id, plan: c.plan.name, remaining: c.remaining, durationDays: c.durationDays })) } })
+route('post', '/me/credits/:id/use', { tag: 'payments', summary: 'Use one of them on a listing', access: 'user', body: z.object({ listingId: z.string() }), async handler({ params, body, user }) {
+  const l = await db.listing.findFirst({ where: { id: body.listingId, ownerId: user.id, status: { notIn: ['ARCHIVED', 'SUSPENDED', 'REJECTED'] } } }); if (!l) throw notFound('Listing')
+  await db.$transaction(async (tx) => { if (!(await tx.planCredit.updateMany({ where: { id: params.id, userId: user.id, remaining: { gt: 0 } }, data: { remaining: { decrement: 1 } } })).count) throw notFound('Unused place'); const c = await tx.planCredit.findUniqueOrThrow({ where: { id: params.id }, include: { plan: true } }); await give(tx, l, c.plan, c.durationDays) })
+} })
 route('get', '/admin/plans', { tag: 'admin payments', summary: 'All plans', access: 'admin', async handler() { return (await db.subscriptionPlan.findMany({ orderBy: { sortOrder: 'asc' }, include: { _count: { select: { subscriptions: { where: { status: 'ACTIVE' } } } } } })).map(planOut) } })
 route('post', '/admin/plans', { tag: 'admin payments', summary: 'Add a plan', access: 'plans.write', body: PlanIn, async handler({ req, body }) { const p = await db.subscriptionPlan.create({ data: body }); await audit(req, 'plan.create', 'Plan', p.id, body); return p } })
 route('put', '/admin/plans/:id', { tag: 'admin payments', summary: 'Change a plan; people who already paid keep what they bought', access: 'plans.write', body: PlanIn.partial(), async handler({ req, params, body }) { const { key, ...d } = body; const p = await db.subscriptionPlan.update({ where: { id: params.id }, data: d }); await audit(req, 'plan.update', 'Plan', p.id, body); return p } })

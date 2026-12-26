@@ -3,6 +3,7 @@ import { notify } from '../lib/notify.ts'
 import { releaseStale } from '../lib/queue.ts'
 import { setting } from '../lib/settings.ts'
 import { addDays } from '../lib/util.ts'
+import { runAlerts } from './owner.ts'
 import { setStatus, type Benefits } from './listings.ts'
 /* Safe to run as often as you like: every step looks at the current state and dedupes its messages. */
 export async function maintenance(now = new Date()) {
@@ -16,6 +17,8 @@ export async function maintenance(now = new Date()) {
   /* Weekly lead report, promised in Business Plus. */
   const week = Math.floor((now.getTime() / 86400_000 + 3) / 7)
   for (const s of await db.subscription.findMany({ where: { status: 'ACTIVE', startsAt: { lte: now }, endsAt: { gt: now } }, include: { listing: true } })) if (json<Partial<Benefits>>(s.benefits, {}).leadReport) { const g = await db.lead.groupBy({ by: ['type'], where: { listingId: s.listingId, createdAt: { gt: addDays(now, -7) } }, _count: true }); await notify({ userId: s.listing.ownerId, type: 'LEAD', title: 'Your weekly lead report', body: `“${s.listing.title}”: ${g.length ? g.map((x) => `${x._count} ${x.type.toLowerCase().replace('_', ' ')}`).join(', ') : 'no new leads'} in the last 7 days.`, link: '/dashboard/leads/', dedupeKey: `report:${s.listingId}:${week}` }) }
+  await runAlerts(now)
+  await db.otpEvent.deleteMany({ where: { createdAt: { lt: addDays(now, -90) } } })
   /* Personal details in old leads are erased; the anonymous counts stay. */
   const { retentionDays } = await setting('lead')
   await db.lead.updateMany({ where: { createdAt: { lt: addDays(now, -retentionDays) }, anonymisedAt: null }, data: { name: null, phone: null, message: null, visitorKey: null, anonymisedAt: now } })

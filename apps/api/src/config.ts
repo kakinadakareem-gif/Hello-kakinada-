@@ -17,7 +17,13 @@ const Env = z.object({
   WHATSAPP_ACCESS_TOKEN: s, WHATSAPP_APP_SECRET: s, WHATSAPP_VERIFY_TOKEN: s, WHATSAPP_API_VERSION: z.string().default('v24.0'),
   STORAGE_PROVIDER: z.enum(['local', 's3']).default('local'), UPLOAD_DIR: z.string().default('./uploads'),
   S3_ENDPOINT: s, S3_BUCKET: s, S3_ACCESS_KEY_ID: s, S3_SECRET_ACCESS_KEY: s, S3_PUBLIC_URL: s,
-  GOOGLE_CLIENT_IDS: s, SMTP_URL: s, MAIL_FROM: z.string().default('Hello Kakinada <no-reply@hellokakinada.in>'),
+  GOOGLE_CLIENT_IDS: s,
+  /* Where enquiries are copied: off, webhook (a Google Apps Script web app) or sheets (Google Sheets API with a service account). */
+  LEAD_FORWARD_PROVIDER: z.enum(['off', 'webhook', 'sheets']).default('off'), LEAD_WEBHOOK_URL: s, LEAD_WEBHOOK_SECRET: s, GOOGLE_SHEET_ID: s, GOOGLE_SHEET_TAB: z.string().default('Leads'),
+  ONESIGNAL_APP_ID: s, ONESIGNAL_API_KEY: s, GOOGLE_SERVICE_ACCOUNT_JSON: s, GA4_PROPERTY_ID: s, MSG91_WEBHOOK_SECRET: s, CRON_SECRET: s,
+  /* Only tests change these three. */
+  RAZORPAY_API: z.string().default('https://api.razorpay.com/v1'), MSG91_API: z.string().default('https://control.msg91.com/api/v5'), GRAPH_API: z.string().default('https://graph.facebook.com'),
+  SMTP_URL: s, MAIL_FROM: z.string().default('Hello Kakinada <no-reply@hellokakinada.in>'),
 })
 export const env = Env.parse(process.env)
 export const isProd = env.NODE_ENV === 'production'
@@ -35,5 +41,9 @@ if (isProd) {
   need(env.PAYMENT_PROVIDER === 'razorpay', ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'])
   need(env.WHATSAPP_PROVIDER === 'meta', ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'])
   need(env.STORAGE_PROVIDER === 's3', ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_PUBLIC_URL'])
+  need(env.LEAD_FORWARD_PROVIDER === 'webhook', ['LEAD_WEBHOOK_URL', 'LEAD_WEBHOOK_SECRET'])
+  need(env.LEAD_FORWARD_PROVIDER === 'sheets', ['GOOGLE_SHEET_ID', 'GOOGLE_SERVICE_ACCOUNT_JSON'])
+  need(!!env.GA4_PROPERTY_ID, ['GOOGLE_SERVICE_ACCOUNT_JSON'])
+  if (env.RAZORPAY_API !== 'https://api.razorpay.com/v1' || env.MSG91_API !== 'https://control.msg91.com/api/v5' || env.GRAPH_API !== 'https://graph.facebook.com') bad.push('A provider address was changed')
   if (bad.length) { console.error('Refusing to start in production:\n - ' + bad.join('\n - ')); process.exit(1) }
 }

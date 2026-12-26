@@ -11,7 +11,7 @@ One API and one database behind four clients: the website, the admin panel, and 
 | `deploy` | nginx, pm2, backup and restore-check files | |
 | `e2e` | Browser tests for the website, admin panel and app screens | |
 
-See `STATUS.md` for what is tested, what is not, and what is needed to go live.
+See `CHECKLIST.md` for what is tested, what is not, and what is needed to go live.
 
 ## Run it on your computer
 
@@ -54,22 +54,26 @@ On a real phone, set `EXPO_PUBLIC_API_URL` to your computer's network address. F
 ## Tests
 
 ```bash
-npm test                          # 45 API tests; they ERASE the database, so they only run on one whose name ends in "test"
-python3 e2e/web.py                # needs Playwright and all four services running
+npm test                          # API tests; they ERASE the database, so they only run on one whose name ends in "test"
+python3 e2e/web.py                # these need Playwright and all four services running
 python3 e2e/admin.py
+python3 e2e/roles.py
+python3 e2e/mobile.py             # these two also need the app's browser build on port 8081
+python3 e2e/one_backend.py
 ```
+
+`test/integrations.test.ts` runs the real MSG91, Razorpay, Meta and Google Sheets code against local servers that answer as those companies document. `test/storage.test.ts` needs `pip install 'moto[server]'`.
 
 ## Production
 
-Follow `deploy/`. The API refuses to start in production with a test provider, a missing key or an http address.
+Follow `docs/DEPLOY.md`.
 
-1. Copy the project to the VPS, fill in the production `.env` files, then run `npm ci`, `npm run generate -w apps/api` and `npm run migrate -w apps/api`.
-2. Build with `npm run build -w apps/web` and `npm run build -w apps/admin`. `NEXT_PUBLIC_…` values are fixed at build time.
-3. Start with `pm2 start deploy/ecosystem.config.cjs`, and run only one worker.
-4. Run `deploy/backup.sh` every night from cron, and `deploy/restore-check.sh` once a month.
+## More
 
-Set `COOKIE_DOMAIN` to empty. The website and admin panel reach the API on their own cookies.
-Webhooks: payments at `/v1/webhooks/payments`, WhatsApp at `/v1/webhooks/whatsapp`.
+- `CHECKLIST.md`: every requirement in the Master Prompt, with its state and proof
+- `docs/DATABASE.md`: tables and diagrams
+- `docs/COMPONENTS.md`: pages and components
+- `/docs` on the running API: all endpoints
 
 ## Moving from WordPress
 
@@ -79,4 +83,4 @@ Work on a restored copy of the WordPress database, never the live one.
 WP_DATABASE_URL=mysql://user:pass@127.0.0.1/wp_copy npm run import:wp -w apps/api -- --inspect
 ```
 
-Compare the field names it lists with `META` at the top of `scripts/import-wordpress.ts`. Then run it without `--inspect`, with `WP_UPLOADS` pointing at the uploads folder. It writes `import-report.json` and can be run again safely.
+Read what it lists: the site's own fields, unusual tables and saved code snippets. Then run it without `--inspect`, with `WP_UPLOADS` pointing at the uploads folder. It writes `import-report.json` and can be run again safely.

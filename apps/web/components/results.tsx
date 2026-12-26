@@ -1,10 +1,12 @@
 import Link from 'next/link'
-import { get } from '@/lib/server'
+import { get, meta } from '@/lib/server'
 import type { Listing, Paged } from '@/lib/types'
+import { SaveSearch } from './save-search'
 import { ListingRow } from './listing-row'
 const KEYS = ['q', 'category', 'location', 'module', 'jobType', 'workMode', 'propertyType', 'bedrooms', 'minPrice', 'maxPrice', 'sort', 'page', 'owner']
 export const clean = (sp: Record<string, string | string[] | undefined>) => Object.fromEntries(KEYS.flatMap((k) => { const v = Array.isArray(sp[k]) ? sp[k]![0] : sp[k]; return v ? [[k, String(v)]] : [] })) as Record<string, string>
 const Sel = ({ n, l, v, o }: { n: string; l: string; v?: string; o: [string, string][] }) => <label className="text-[.93rem]"><span className="mb-1 block font-semibold">{l}</span><select name={n} defaultValue={v ?? ''} className="field">{o.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select></label>
+async function searchName(p: Record<string, string>) { const m = await meta().catch(() => null), c = m?.categories.find((x) => x.slug === p.category)?.name, l = m?.locations.find((x) => x.slug === p.location)?.name, what = [p.q, p.jobType, p.workMode === 'Remote' && 'work from home', p.propertyType, c ?? (p.module === 'JOB' ? 'jobs' : !p.q && 'listings')].filter(Boolean).join(' '); return (what + (l ? ` in ${l}` : '')).slice(0, 100) }
 export async function Results({ q, fixed = {}, path, module }: { q: Record<string, string>; fixed?: Record<string, string>; path: string; module?: string }) {
   const all = { ...q, ...fixed }, r = (await get<Paged<Listing>>('/listings?' + new URLSearchParams(all), 30).catch(() => null))
   const url = (o: Record<string, string>) => { const u = new URLSearchParams({ ...q, ...o }); for (const k of Object.keys(fixed)) u.delete(k); if (u.get('page') === '1') u.delete('page'); return path + (u.size ? '?' + u : '') }
@@ -20,6 +22,7 @@ export async function Results({ q, fixed = {}, path, module }: { q: Record<strin
     <section aria-label="Results">
       {!r ? <p className="py-6">These results could not be loaded. Check the filters, or try again in a moment.</p> : <>
         <p className="border-b-2 border-ink pb-2 font-semibold">{r.total === 0 ? 'Nothing matches yet' : `${r.total.toLocaleString('en-IN')} ${r.total === 1 ? 'result' : 'results'}`}</p>
+        <SaveSearch params={all} name={await searchName(all)} />
         {r.items.map((l) => <ListingRow key={l.id} l={l} />)}
         {!r.total && <p className="py-6">Try fewer words, or a wider area. You can also <Link className="link" href="/submit-listing/">add a listing</Link>.</p>}
         {r.pages > 1 && <nav aria-label="Pages" className="flex items-center justify-between py-6">{r.page > 1 ? <Link className="btn btn-line" href={url({ page: String(r.page - 1) })}>Previous</Link> : <span />}<span>Page {r.page} of {r.pages}</span>{r.page < r.pages ? <Link className="btn btn-line" href={url({ page: String(r.page + 1) })}>Next</Link> : <span />}</nav>}</>}

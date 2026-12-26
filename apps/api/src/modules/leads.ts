@@ -2,12 +2,16 @@ import { z } from 'zod'
 import type { Engagement } from '../generated/enums.ts'
 import { audit } from '../lib/audit.ts'
 import { db } from '../lib/db.ts'
-import { bad, notFound } from '../lib/errors.ts'
+import { notFound } from '../lib/errors.ts'
 import { Page, paged, route, skip } from '../lib/http.ts'
 import { notify } from '../lib/notify.ts'
 import { hit } from '../lib/ratelimit.ts'
 import { setting, type Settings } from '../lib/settings.ts'
-import { mobile } from '../lib/util.ts'
+import { istDay, mobile } from '../lib/util.ts'
+import { env } from '../config.ts'
+import { conflict } from '../lib/errors.ts'
+import { enqueue } from '../lib/queue.ts'
+import { forwarder } from '../providers/sheets.ts'
 import { freeBenefits, listingInclude, plan, publicWhere } from './listings.ts'
 
 /* The rules as described by the owner: first appearance = View; again within one minute = Normal; a return after five minutes, or a ten-second stay = Engaged.
@@ -29,6 +33,7 @@ route('post', '/listings/:id/track', { tag: 'leads', summary: 'Record a view or 
   const isStay = body.staySec != null
   const engagement = isStay ? (body.staySec! >= c.engagedStaySec ? 'ENGAGED' : prev?.engagement ?? 'VIEW') : classify(prev, now, 0, c)
   await db.listingVisitor.upsert({ where: key, create: { listingId: l.id, visitorKey: body.visitorKey, engagement }, update: { engagement, lastSeenAt: now, ...(!isStay && { visits: { increment: 1 } }) } })
+  if (!isStay) { const day = istDay(now); await db.listingDaily.upsert({ where: { listingId_day: { listingId: l.id, day } }, create: { listingId: l.id, day, views: 1 }, update: { views: { increment: 1 } } }) }
   return { engagement }
 } })
 route('get', '/leads/config', { summary: 'Popup timing and consent wording', access: 'public', async handler() { const c = await setting('lead'); return { popupEnabled: c.popupEnabled, popupDelaySec: c.popupDelaySec, popupReappearSec: c.popupReappearSec, engagedStaySec: c.engagedStaySec, consentText: c.consentText } } })
@@ -37,7 +42,8 @@ route('post', '/listings/:id/leads', { tag: 'leads', summary: 'Send an enquiry, 
   await hit(`lead:${phone}:${l.id}`, 3, 86400, 'You have already contacted this listing today.')
   const v = await db.listingVisitor.findUnique({ where: { listingId_visitorKey: { listingId: l.id, visitorKey: body.visitorKey } } })
   const lead = await db.$transaction(async (tx) => {
-    const lead = await tx.lead.create({ data: { listingId: l.id, ownerId: l.ownerId, userId: req.auth?.user.id, visitorKey: body.visitorKey, type: body.type, source: body.source, name: body.name, phone, message: body.message, engagement: v?.engagement ?? 'VIEW', consentText: c.consentText, forwardState: 'FORWARDED', forwardedAt: new Date() } })
+    const lead = await tx.lead.create({ data: { listingId: l.id, ownerId: l.ownerId, userId: req.auth?.user.id, visitorKey: body.visitorKey, type: body.type, source: body.source, name: body.name, phone, message: body.message, engagement: v?.engagement ?? 'VIEW', consentText: c.consentText, forwardState: forwarder ? 'PENDING' : 'NOT_CONFIGURED' } })
+    if (forwarder) await queueForward(lead.id, tx)
     await tx.leadActivity.create({ data: { leadId: lead.id, action: 'CREATED' } })
     await notify({ userId: l.ownerId, type: 'LEAD', title: body.type === 'JOB_APPLICATION' ? 'New job application' : 'New enquiry', body: `${body.name} is interested in “${l.title}”.`, link: '/dashboard/leads/', dedupeKey: `lead:${lead.id}` }, tx)
     return lead
@@ -52,11 +58,26 @@ route('post', '/listings/:id/contact', { tag: 'leads', summary: 'Reveal the phon
   if (!dup && req.auth?.user.id !== l.ownerId) { const v = await db.listingVisitor.findUnique({ where: { listingId_visitorKey: { listingId: l.id, visitorKey: body.visitorKey } } }); await db.lead.create({ data: { listingId: l.id, ownerId: l.ownerId, userId: req.auth?.user.id, visitorKey: body.visitorKey, type: body.type, source: body.source, engagement: v?.engagement ?? 'VIEW', forwardState: 'NOT_NEEDED' } }) }
   return { phone: num, url: body.type === 'WHATSAPP' ? `https://wa.me/${num.slice(1)}?text=${encodeURIComponent(`Hello, I saw your ${l.title} listing on HelloKakinada.in and I am interested. Please share more details.`)}` : `tel:${num}` }
 } })
-const LeadQ = Page.extend({ status: z.enum(['NEW', 'CONTACTED', 'CONVERTED', 'CLOSED', 'SPAM']).optional(), listingId: z.string().optional(), type: z.enum(['ENQUIRY', 'POPUP', 'WHATSAPP', 'CALL', 'PHONE_REVEAL', 'JOB_APPLICATION']).optional() })
+/* Copies one lead to the owner's Google Sheet. It is FORWARDED only after Google confirmed the row; until then it waits, and after the last try it shows as FAILED with the reason. */
+const queueForward = (id: string, tx?: any) => enqueue('lead.forward', { id }, { tx, uniqueKey: `lead:${id}`, maxAttempts: 8 })
+export async function forwardLead({ id }: { id: string }, job: { last: boolean }) {
+  const l = await db.lead.findUnique({ where: { id }, include: { listing: { include: { category: true, owner: { select: { name: true } } } } } })
+  if (!l || l.forwardState === 'FORWARDED' || l.forwardState === 'NOT_NEEDED') return
+  if (l.anonymisedAt) { await db.lead.update({ where: { id }, data: { forwardState: 'NOT_NEEDED', forwardError: 'Personal details were already erased' } }); return }
+  if (!forwarder) { await db.lead.update({ where: { id }, data: { forwardState: 'NOT_CONFIGURED' } }); return }
+  try {
+    await forwarder.send({ id: l.id, date: new Date(l.createdAt.getTime() + 330 * 60_000).toISOString().slice(0, 19).replace('T', ' '), listing: l.listing.title, listingUrl: `${env.WEB_URL}/listing/${l.listing.slug}/`, category: l.listing.category.name, owner: l.listing.owner.name, type: l.type, name: l.name ?? '', phone: l.phone ?? '', message: l.message ?? '', engagement: l.engagement, source: l.source })
+    await db.lead.update({ where: { id }, data: { forwardState: 'FORWARDED', forwardedAt: new Date(), forwardError: null, forwardAttempts: { increment: 1 } } })
+  } catch (e: any) { await db.lead.update({ where: { id }, data: { forwardState: job.last ? 'FAILED' : 'PENDING', forwardError: String(e.message).slice(0, 1000), forwardAttempts: { increment: 1 } } }); throw e }
+}
+const AREA = { business: ['BUSINESS', 'SERVICE', 'CLASSIFIED', 'EVENT'], jobs: ['JOB', 'CANDIDATE'], property: ['PROPERTY_SALE', 'PROPERTY_RENT'] } as const
+const LeadQ = Page.extend({ area: z.enum(['business', 'jobs', 'property']).optional(), forward: z.enum(['PENDING', 'FORWARDED', 'FAILED', 'NOT_CONFIGURED', 'NOT_NEEDED']).optional(), status: z.enum(['NEW', 'CONTACTED', 'CONVERTED', 'CLOSED', 'SPAM']).optional(), listingId: z.string().optional(), type: z.enum(['ENQUIRY', 'POPUP', 'WHATSAPP', 'CALL', 'PHONE_REVEAL', 'JOB_APPLICATION']).optional() })
 const inc = { listing: { select: { id: true, title: true, slug: true } }, activities: { orderBy: { createdAt: 'desc' as const } } }
 const find = async (where: any, q: any) => { const [i, t] = await Promise.all([db.lead.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(q), include: inc }), db.lead.count({ where })]); return paged(i.map(({ visitorKey, consentText, ...l }) => l), t, q) }
-const filters = (q: z.infer<typeof LeadQ>) => ({ ...(q.status && { status: q.status }), ...(q.type && { type: q.type }), ...(q.listingId && { listingId: q.listingId }) })
-route('get', '/me/leads', { tag: 'leads', summary: 'Enquiries on my listings', access: 'user', query: LeadQ, handler: ({ query, user }) => find({ ...filters(query), ownerId: user.id }, query) })
+/* Owners see their lead, not how it travels to the office sheet. */
+const own = async (where: any, q: any) => { const r = await find(where, q); return { ...r, items: r.items.map(({ forwardState, forwardedAt, forwardAttempts, forwardError, ...l }) => l) } }
+const filters = (q: z.infer<typeof LeadQ>) => ({ ...(q.status && { status: q.status }), ...(q.type && { type: q.type }), ...(q.forward && { forwardState: q.forward }), ...(q.area && { listing: { module: { in: [...AREA[q.area]] } } }), ...(q.listingId && { listingId: q.listingId }) })
+route('get', '/me/leads', { tag: 'leads', summary: 'Enquiries on my listings', access: 'user', query: LeadQ, handler: ({ query, user }) => own({ ...filters({ ...query, forward: undefined }), ownerId: user.id }, query) })
 const LeadPatch = z.object({ status: z.enum(['NEW', 'CONTACTED', 'CONVERTED', 'CLOSED', 'SPAM']).optional(), note: z.string().trim().max(1000).optional() })
 async function patchLead(where: any, b: z.infer<typeof LeadPatch>, actorId: string) { const l = await db.lead.findFirst({ where }); if (!l) throw notFound('Enquiry'); await db.$transaction([...(b.status ? [db.lead.update({ where: { id: l.id }, data: { status: b.status } })] : []), db.leadActivity.create({ data: { leadId: l.id, actorId, action: b.status ? `STATUS_${b.status}` : 'NOTE', note: b.note } })]) }
 route('patch', '/me/leads/:id', { tag: 'leads', summary: 'Update the follow-up status or add a note', access: 'user', body: LeadPatch, handler: ({ params, body, user }) => patchLead({ id: params.id, ownerId: user.id }, body, user.id) })
@@ -65,5 +86,16 @@ export const csv = (rows: Record<string, unknown>[], cols: string[]) => '\ufeff'
 const cols = ['createdAt', 'listing', 'type', 'name', 'phone', 'message', 'engagement', 'status', 'source']
 const sendCsv = async (res: any, where: any) => { const l = await db.lead.findMany({ where, orderBy: { createdAt: 'desc' }, take: 20_000, include: { listing: { select: { title: true } } } }); res.type('text/csv').attachment('leads.csv').send(csv(l.map((x) => ({ ...x, listing: x.listing.title })), cols)) }
 route('get', '/me/leads.csv', { tag: 'leads', summary: 'Download my enquiries', access: 'user', handler: ({ res, user }) => sendCsv(res, { ownerId: user.id }) })
-route('get', '/admin/leads', { tag: 'admin leads', summary: 'All leads', access: 'leads.read', query: LeadQ, handler: ({ query }) => find(filters(query), query) })
+route('get', '/admin/leads', { tag: 'admin leads', summary: 'All leads', access: 'leads.read', query: LeadQ, async handler({ query }) { const g = await db.lead.groupBy({ by: ['forwardState'], _count: true }); return { ...(await find(filters(query), query)), forwarding: { connected: !!forwarder, provider: forwarder?.name ?? null, counts: Object.fromEntries(g.map((x) => [x.forwardState, x._count])) } } } })
 route('get', '/admin/leads.csv', { tag: 'admin leads', summary: 'Download all leads (logged)', access: 'leads.read', async handler({ req, res }) { await audit(req, 'leads.export', 'Lead', null); await sendCsv(res, {}) } })
+/* Starts over for one lead, or for everything that is still waiting: used after the sheet is first connected or repaired. */
+async function requeue(where: any) {
+  if (!forwarder) throw conflict('SHEET_OFF', 'Google Sheets is not connected yet. Set LEAD_FORWARD_PROVIDER on the server first.')
+  const l = await db.lead.findMany({ where: { ...where, forwardState: { in: ['FAILED', 'NOT_CONFIGURED', 'PENDING'] }, anonymisedAt: null }, select: { id: true }, take: 5000 }), keys = l.map((x) => `lead:${x.id}`)
+  await db.backgroundJob.deleteMany({ where: { uniqueKey: { in: keys }, status: { in: ['DEAD', 'QUEUED'] } } })
+  await db.lead.updateMany({ where: { id: { in: l.map((x) => x.id) } }, data: { forwardState: 'PENDING', forwardError: null } })
+  for (const x of l) await queueForward(x.id)
+  return { queued: l.length }
+}
+route('post', '/admin/leads/forward', { tag: 'admin leads', summary: 'Send every waiting or failed lead to the Google Sheet', access: 'settings.write', async handler({ req }) { const r = await requeue({}); await audit(req, 'leads.forward', 'Lead', null, r); return r } })
+route('post', '/admin/leads/:id/forward', { tag: 'admin leads', summary: 'Send one lead to the Google Sheet again', access: 'leads.read', async handler({ req, params }) { const r = await requeue({ id: params.id }); if (!r.queued) throw conflict('NOTHING_TO_SEND', 'This lead does not need sending.'); await audit(req, 'lead.forward', 'Lead', params.id); return r } })
