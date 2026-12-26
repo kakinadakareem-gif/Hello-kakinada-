@@ -1,0 +1,91 @@
+# Hello Kakinada 2.0: project notes
+
+As of 26 December 2026. Give this file (or this repository) to anyone, or to a new Claude chat, to continue the work.
+
+**This file never holds secrets.** No passwords, keys, tokens, codes, personal numbers or account logins, now or later. They live only in Hostinger, Vercel, Expo and the provider accounts.
+
+## What it is
+
+A local platform for Kakinada District: jobs, houses for rent, property for sale, shops, services, classifieds, events and job seekers. It replaces a WordPress and HivePress site at hellokakinada.in. Website, admin panel and app share one backend and one database.
+
+| Folder | What it is |
+|---|---|
+| `backend` | API (Express, TypeScript, Prisma, MySQL) and background work |
+| `frontend` | Public website and user dashboards (Next.js) |
+| `admin` | Staff panel (Next.js) |
+| `app` | Android and iPhone app (Expo, React Native) |
+
+## Owner's rules
+
+- Do not change the live WordPress site, or do anything that cannot be undone, without the owner's approval.
+- Keep working code and business logic. No invented dashboard data.
+- Call an outside service connected only after a real check.
+- WhatsApp only through Meta's official API, and only to people who agreed.
+- Keys stay in environment variables, never in code or chat.
+- During development, use the free Hostinger test addresses. Do not link the real domain yet.
+
+## Business rules
+
+**Accounts**
+- One account can hold several roles (student, job seeker, business owner, property owner and others).
+- Mobile number is always required. The final rule is that it is proven by SMS code.
+- Until DLT is approved, the owner chose email codes: mobile and email are both required, the code goes to the email, and the mobile is stored as not verified.
+- To move to SMS: set the MSG91 values and `OTP_PROVIDER=msg91`, then restart. People who joined by email prove their number once, at their next sign-in. A number proven by SMS beats the same number only typed by someone else.
+- A code lasts 5 minutes and allows 5 tries. Limits: 5 codes an hour and 10 a day per person.
+- Staff need a password and a code at every sign-in.
+
+**Listings**
+- States: draft, pending, changes requested, published, rejected, suspended, expired, archived. Staff approve before a listing is public.
+- Days online: business and service 365, job 30, sale 90, rent 45, classified 30, job seeker 60. An event ends with its date.
+- Phone numbers show after a tap.
+
+**Plans and ads** (editable in admin)
+- Free ₹0 for 365 days, Premium ₹299 for 30 days, Business Plus ₹599 for 30 days.
+- Popup ad ₹99 a day, homepage banner ₹149 a day, both together ₹2,499 a month.
+- A reminder goes out 7 days before a plan ends. Refunds are off until the owner decides.
+
+**Enquiries**
+- Each enquiry goes to the listing's owner and can be copied to a Google Sheet. It is marked forwarded only when Google confirms it.
+- A repeat within 60 seconds counts once. Personal details are erased after 365 days.
+
+**WhatsApp**
+- Five topics, all off until the person turns each one on: jobs, business offers, government awareness, local events, emergencies.
+- STOP ends everything. No sending from 9 pm to 9 am. At most 2 campaign messages a week per person.
+- A number that is not verified gets nothing.
+
+**Staff roles**: Owner, Moderator, Finance, Campaign manager.
+
+## Where it stands
+
+| Part | State |
+|---|---|
+| Backend and MySQL | Live on a Hostinger test address; tables made automatically |
+| Website | Live on a Hostinger test address |
+| Email codes | Built and tested here; not yet proven with a real email |
+| Admin panel | Built and tested here; not deployed |
+| App | Built; no installable file made, not tried on a phone |
+| GitHub automatic deployment | Not linked yet |
+
+86 backend tests pass. Requirement by requirement: `CHECKLIST.md`.
+
+## Next steps
+
+1. Set `WEB_URL` on the backend to the website's address. Until then, registering on the website fails.
+2. Register with a real email and see whether the code reaches the inbox.
+3. Put the code in a repository Hostinger can see, and link backend and website to it.
+4. Add the every-minute cron job for `/internal/burst`. It sends notifications and alerts.
+5. Deploy the admin panel and set `ADMIN_URL`.
+6. DLT registration, then SMS codes.
+7. Razorpay, photo storage, Google Sheet, WhatsApp, Google sign-in.
+8. Import a copy of the WordPress data, and check the old addresses.
+9. Build the app and try it on real phones.
+10. Before launch: new values for `APP_SECRET` and `CRON_SECRET`, a larger email plan, a private repository, a full backup. Then link the real domain, with the owner's approval.
+
+## Learned the hard way
+
+- Hostinger loads the start file with `require()`, so it must not use a top-level `await`.
+- On Hostinger the application type is Express for the website too, with entry file `server.js`.
+- In production the backend stops if a key is missing. The runtime log names it.
+- Hostinger stops an unused app after 5 minutes and starts it on the next visit. That is normal.
+- `Not found` at the API's main address is normal. Check `/health`.
+- Changing a `NEXT_PUBLIC_` value needs a rebuild.

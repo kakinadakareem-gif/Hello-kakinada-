@@ -15,6 +15,7 @@ Set up `backend` first: the other three get everything from it. Run `npm install
 
 - `docs/DEPLOY-HOSTINGER-VERCEL.md`: putting it online and pushing changes. `docs/DEPLOY.md`: using a VPS instead
 - `docs/DATABASE.md`: tables. `docs/COMPONENTS.md`: pages and components
+- `PROJECT-NOTES.md`: the business rules, current state and next steps. Start here in a new chat
 - `CHECKLIST.md`: every requirement, with its state and proof
 - `deploy`: nginx and pm2 files for a VPS
 - `e2e`: browser tests across all four. They need Playwright and everything running
