@@ -1,0 +1,5 @@
+'use client'
+import { useParams } from 'next/navigation'
+import { Loading, Note, useLoad } from '@/components/ui'
+import { date, inr } from '@/lib/format'
+export default function P() { const { id } = useParams(), { data: p, error } = useLoad<any>(`/me/payments/${id}`); if (error) return <Note kind="error">{error}</Note>; if (!p) return <Loading />; return <div className="max-w-[560px]"><h1>Payment receipt</h1><dl className="mt-6 border-t-2 border-ink">{[['Receipt', p.receiptNo], ['Paid on', p.paidAt && date(p.paidAt)], ['Paid by', p.payer.name], ['Mobile', p.payer.mobile], ['For', p.item], ['Period', p.startsAt && `${date(p.startsAt)} to ${date(p.endsAt)}`], ['Amount', inr(p.amountPaise)], ['Refunded', p.refundedPaise ? inr(p.refundedPaise) : null]].filter(([, v]) => v).map(([k, v]) => <div key={k} className="grid grid-cols-[8rem_1fr] border-b border-line py-2"><dt className="text-soft">{k}</dt><dd className="font-semibold">{v}</dd></div>)}</dl><p className="mt-4 text-[.93rem] text-soft">This is a payment receipt, not a GST tax invoice.</p><button className="btn btn-line mt-4 print:hidden" onClick={() => print()}>Print</button></div> }

@@ -1,0 +1,42 @@
+import type { Metadata } from 'next'
+import Link from 'next/link'
+import { notFound, permanentRedirect } from 'next/navigation'
+import { cache } from 'react'
+import { ListingActions, ReviewAndReport } from '@/components/listing-actions'
+import { ListingRow } from '@/components/listing-row'
+import { date, dateTime, facts, lead } from '@/lib/format'
+import { get, SITE } from '@/lib/server'
+import type { Listing } from '@/lib/types'
+type Full = Listing & { related: Listing[]; reviews: { id: string; rating: number; body: string; name: string; createdAt: string }[] }
+const load = cache((s: string) => get<Full>(`/listings/${encodeURIComponent(s)}`, 30))
+type P = { params: Promise<{ slug: string }> }
+export async function generateMetadata({ params }: P): Promise<Metadata> { const l = await load((await params).slug); if (!l) return {}; const d = l.seoDescription ?? [lead(l), ...facts(l), l.location?.name, l.description].filter(Boolean).join('. ').slice(0, 155); return { title: l.seoTitle ?? l.title, description: d, alternates: { canonical: `/listing/${l.slug}/` }, openGraph: { title: l.title, description: d, images: l.images.slice(0, 1).map((i) => i.url) } } }
+/* "<" is escaped so that text typed by a visitor can never close the script tag. */
+const Ld = ({ d }: { d: object }) => <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(d).replace(/</g, '\\u003c') }} />
+function schema(l: Full) {
+  const url = `${SITE}/listing/${l.slug}/`, address = { '@type': 'PostalAddress', streetAddress: l.address ?? undefined, addressLocality: l.location?.name ?? 'Kakinada', addressRegion: 'Andhra Pradesh', addressCountry: 'IN' }
+  if (l.job) return { '@context': 'https://schema.org', '@type': 'JobPosting', title: l.title, description: l.description.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/\n/g, '<br>'), datePosted: l.publishedAt, validThrough: l.expiresAt ?? undefined, employmentType: ({ 'Full-time': 'FULL_TIME', Permanent: 'FULL_TIME', 'Part-time': 'PART_TIME', Internships: 'INTERN' } as any)[l.job.jobType], hiringOrganization: { '@type': 'Organization', name: l.job.company ?? l.owner.name }, jobLocation: { '@type': 'Place', address }, ...(l.job.workMode === 'Remote' && { jobLocationType: 'TELECOMMUTE', applicantLocationRequirements: { '@type': 'Country', name: 'India' } }), ...((l.job.salaryMin || l.job.salaryMax) && { baseSalary: { '@type': 'MonetaryAmount', currency: 'INR', value: { '@type': 'QuantitativeValue', minValue: l.job.salaryMin ?? undefined, maxValue: l.job.salaryMax ?? undefined, unitText: (l.job.salaryPeriod ?? 'month').toUpperCase() } } }) }
+  if (l.event) return { '@context': 'https://schema.org', '@type': 'Event', name: l.title, startDate: l.event.startsAt, endDate: l.event.endsAt ?? undefined, location: { '@type': 'Place', name: l.event.venue ?? l.location?.name, address }, description: l.description, url }
+  if (l.module === 'BUSINESS' || l.module === 'SERVICE') return { '@context': 'https://schema.org', '@type': 'LocalBusiness', name: l.title, address, url, image: l.images.map((i) => i.url), ...(l.rating.count > 0 && { aggregateRating: { '@type': 'AggregateRating', ratingValue: l.rating.average, reviewCount: l.rating.count } }) }
+  return null
+}
+export default async function Page({ params }: P) {
+  const { slug } = await params, l = await load(slug); if (!l) { const r = await get<{ to: string }>(`/redirect?path=${encodeURIComponent(`/listing/${slug}/`)}`, 0); if (r) permanentRedirect(r.to); notFound() }
+  const j = l.job, p = l.property, rows: [string, any][] = [...(j ? [['Company', j.company], ['Job type', j.jobType], ['Where', ({ 'On-Site': 'At the workplace', Remote: 'From home', Hybrid: 'Workplace and home' } as any)[j.workMode]], ['Experience', j.experience], ['Qualification', j.qualification], ['Vacancies', j.vacancies], ['How to apply', j.applyMethod], ['Apply before', j.closingDate && date(j.closingDate)]] : p ? [['Type', p.propertyType], ['Area', p.areaSqft && `${p.areaSqft.toLocaleString('en-IN')} sq ft`], ['Bedrooms', p.bedrooms], ['Bathrooms', p.bathrooms], ['Furnishing', p.furnishing], ['Listed by', p.postedBy], ['Available', p.available ? (p.availableFrom ? `From ${date(p.availableFrom)}` : 'Now') : 'No longer available']] : l.event ? [['Starts', dateTime(l.event.startsAt)], ['Ends', l.event.endsAt && dateTime(l.event.endsAt)], ['Venue', l.event.venue]] : []) as [string, any][], ...Object.entries(l.attributes).map(([k, v]) => [k.replace(/([A-Z])/g, ' $1').replace(/^./, (c) => c.toUpperCase()), typeof v === 'boolean' ? (v ? 'Yes' : 'No') : v] as [string, any]), ['Address', l.address], ['Locality', l.location?.name]].filter(([, v]) => v != null && v !== '') as any, s = schema(l)
+  return <div className="wrap py-6">{s && <Ld d={s} />}
+    <nav aria-label="You are here" className="mb-4 text-[.95rem]"><Link className="link" href="/">Home</Link> / <Link className="link" href={l.job ? '/jobs-in-kakinada/' : `/listing-category/${l.category.slug}/`}>{l.category.name}</Link></nav>
+    <div className="grid gap-x-10 gap-y-6 lg:grid-cols-[1fr_320px] lg:grid-rows-[auto_1fr]"><div className="min-w-0">
+      <h1 className="break-words">{l.title}</h1>{lead(l) && <p className="mt-2 text-[1.5rem] font-bold text-sea-deep [font-stretch:90%]">{lead(l)}</p>}
+      <p className="mt-2 flex flex-wrap gap-2">{l.featured && <span className="tag bg-turmeric!">Featured</span>}{l.verified && <span className="tag bg-leaf! text-white!">Verified by staff</span>}{l.rating.count > 0 && <span>{l.rating.average.toFixed(1)} out of 5 from {l.rating.count} {l.rating.count === 1 ? 'review' : 'reviews'}</span>}</p>
+      {l.images.length > 0 && <div className="mt-5 flex snap-x gap-3 overflow-x-auto pb-2" tabIndex={0} role="group" aria-label="Photos">{l.images.map((i, n) => <img key={i.id} src={i.url} alt={`Photo ${n + 1} of ${l.title}`} className="h-[min(420px,64vw)] max-w-none snap-start rounded-[4px]" />)}</div>}</div>
+      <aside className="lg:sticky lg:top-4 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:self-start"><ListingActions l={l} /><div className="mt-4 border-t border-line pt-4 text-[.95rem]"><p>Listed by <Link className="link font-semibold" href={`/vendor/${l.owner.slug}/`}>{l.owner.name}</Link></p><p className="text-soft">Added on {date(l.publishedAt)}</p><p className="mt-4">Never pay before you have seen the place, the goods or the employer.</p></div></aside>
+      <div className="min-w-0 lg:col-start-1">
+      
+      {rows.length > 0 && <dl className="mt-6 border-t-2 border-ink">{rows.map(([k, v]) => <div key={k} className="grid grid-cols-[9.5rem_1fr] gap-3 border-b border-line py-2"><dt className="text-soft">{k}</dt><dd className="min-w-0 break-words font-semibold">{v}</dd></div>)}</dl>}
+      <div className="prose-hk mt-6 whitespace-pre-line break-words">{l.description}</div>
+      {l.hours && Object.keys(l.hours).length > 0 && <section className="mt-6"><h2>Opening hours</h2><dl className="mt-2">{Object.entries(l.hours).map(([d, h]) => <div key={d} className="flex max-w-[320px] justify-between"><dt>{d}</dt><dd>{h}</dd></div>)}</dl></section>}
+      <p className="mt-6 flex flex-wrap gap-x-6 gap-y-2">{l.website && <a className="link" href={l.website} rel="nofollow ugc noopener" target="_blank">Website</a>}{l.mapUrl && <a className="link" href={l.mapUrl} rel="nofollow noopener" target="_blank">Open map</a>}{Object.entries(l.social ?? {}).map(([k, v]) => <a key={k} className="link" href={v} rel="nofollow ugc noopener" target="_blank">{k}</a>)}</p>
+      <section className="mt-10 border-t border-line pt-6"><h2>Reviews</h2>{l.reviews.length ? l.reviews.map((r) => <article key={r.id} className="border-b border-line py-3"><p className="font-semibold">{r.name}, {r.rating} out of 5</p><p>{r.body}</p></article>) : <p className="mt-1 text-soft">No reviews yet.</p>}<ReviewAndReport l={l} /></section></div>
+</div>
+    {l.related.length > 0 && <section className="mt-12"><h2 className="border-b-[3px] border-ink pb-1">More in {l.category.name}</h2><div className="grid gap-x-10 md:grid-cols-2">{l.related.map((r) => <ListingRow key={r.id} l={r} />)}</div></section>}</div>
+}

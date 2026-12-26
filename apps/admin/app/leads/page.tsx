@@ -1,0 +1,6 @@
+'use client'
+import { Head, List } from '@/components/kit'
+import { API } from '@/lib/client'
+import { dateTime } from '@/lib/format'
+const T: any = { ENQUIRY: 'Enquiry', POPUP: 'Popup form', JOB_APPLICATION: 'Job application', WHATSAPP: 'Opened WhatsApp', CALL: 'Viewed number' }, E: any = { VIEW: 'View', NORMAL: 'Normal', ENGAGED: 'Engaged' }
+export default () => <><Head title="Leads"><a className="btn btn-line" href={`${API}/v1/admin/leads.csv`}>Download (CSV)</a></Head><p className="mb-4 max-w-[75ch]">These numbers were shared for one listing only. They are not WhatsApp subscribers. Downloads are recorded in the audit log.</p><List path="/admin/leads" filters={[{ key: 'type', label: 'Type', options: [['', 'All'], ...Object.entries(T)] as any }, { key: 'status', label: 'Status', options: [['', 'All'], ['NEW', 'New'], ['CONTACTED', 'Contacted'], ['CONVERTED', 'Successful'], ['CLOSED', 'Closed'], ['SPAM', 'Spam']] }]} cols={() => [['When', (l) => dateTime(l.createdAt)], ['Type', (l) => T[l.type] ?? l.type], ['Person', (l) => l.name ? <>{l.name}<br />{l.phone}</> : 'Not given'], ['Listing', (l) => l.listing.title], ['Interest', (l) => E[l.engagement]], ['Message', (l) => <p className="max-w-[40ch]">{l.message}</p>], ['Status', (l) => l.status.toLowerCase()]]} /></>

@@ -1,0 +1,25 @@
+@import "tailwindcss";
+@theme {
+  --font-sans: "Anek Telugu Variable", system-ui, sans-serif;
+  --color-ink: #13283c; --color-soft: #4a6075; --color-line: #c9d6e0; --color-sea: #0a66ab; --color-sea-deep: #084f86; --color-salt: #edf4f9; --color-turmeric: #f5bd1f; --color-leaf: #17713f; --color-brick: #b3261e;
+}
+@layer base {
+  html { color: var(--color-ink); background: #fff; font-family: var(--font-sans); font-size: 17px; line-height: 1.5; -webkit-text-size-adjust: 100% }
+  h1, h2, h3 { line-height: 1.15; font-weight: 700; text-wrap: balance }
+  h1 { font-size: clamp(1.7rem, 4.5vw, 2.6rem); font-stretch: 88%; letter-spacing: -.01em } h2 { font-size: 1.45rem; font-stretch: 90% } h3 { font-size: 1.1rem; font-weight: 650 }
+  :focus-visible { outline: 3px solid var(--color-turmeric); outline-offset: 2px }
+  button, select, summary { cursor: pointer }
+  @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }
+}
+@layer components {
+  .wrap { width: min(1160px, 100% - 2rem); margin-inline: auto }
+  .btn { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; min-height: 46px; padding: .68rem 1.15rem .42rem; line-height: 1.2; font-weight: 650; background: var(--color-sea); color: #fff; border-radius: 4px; border: 2px solid var(--color-sea); text-align: center } .btn:hover { background: var(--color-sea-deep); border-color: var(--color-sea-deep) } .btn:disabled { opacity: .55; cursor: wait }
+  .btn-line { background: #fff; color: var(--color-sea) } .btn-line:hover { background: var(--color-salt); color: var(--color-sea-deep) } .btn-red { background: #fff; color: var(--color-brick); border-color: var(--color-brick) } .btn-red:hover { background: #fdf1f0; border-color: var(--color-brick) } .btn-sm { min-height: 40px; padding: .42rem .8rem .22rem; font-size: .93rem }
+  .field { display: block; width: 100%; min-height: 46px; padding: .5rem .7rem; border: 1.5px solid #8299ac; border-radius: 4px; background: #fff; color: inherit; font: inherit } textarea.field { min-height: 130px } .field[aria-invalid=true] { border-color: var(--color-brick); border-width: 2px }
+  /* On wide screens the filters are always open; on phones they fold away above the results. */
+  @media (min-width: 64rem) { .filters::details-content { content-visibility: visible; display: contents } }
+  .field { padding-top: .62rem; padding-bottom: .4rem }
+  .link { color: var(--color-sea); text-decoration: underline; text-underline-offset: 3px } .link:hover { color: var(--color-sea-deep) }
+  .prose-hk { max-width: 68ch } .prose-hk :is(p, ul, ol, table) { margin-block: .9em } .prose-hk h2 { margin-top: 1.6em } .prose-hk ul { list-style: disc; padding-left: 1.3em } .prose-hk ol { list-style: decimal; padding-left: 1.3em } .prose-hk a { color: var(--color-sea); text-decoration: underline } .prose-hk img { max-width: 100%; height: auto }
+  .tag { display: inline-block; padding: .14rem .45rem 0; font-size: .85rem; font-weight: 600; line-height: 1.55; border-radius: 3px; background: var(--color-salt); color: var(--color-ink) }
+}
