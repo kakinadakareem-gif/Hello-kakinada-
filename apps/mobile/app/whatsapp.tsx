@@ -1,0 +1,8 @@
+import { useState } from 'react'
+import { Need } from '@/components/need'
+import { Btn, Check, Note, Page, T, Wait } from '@/components/ui'
+import { api, SOURCE } from '@/lib/api'
+import { useAction, useLoad } from '@/lib/state'
+function W() { const w = useLoad('/me/whatsapp'), a = useAction(), [ch, setCh] = useState<Record<string, boolean>>({}), [ok, setOk] = useState(false); if (!w.data) return <Wait error={w.error} retry={w.reload} />; const cs = w.data.categories, on = (c: any) => ch[c.category] ?? c.granted
+  return <Page><T>Messages go to {w.data.phone}. Everything here is off until you turn it on.</T>{w.data.stopped && <Note>You replied STOP, so we send you nothing. Choose a topic to start again.</Note>}{ok && <Note kind="ok">Your choices are saved.</Note>}{a.error && <Note kind="error">{a.error.message}</Note>}<Check label="All updates" detail={`Turns on all five topics below: ${cs.map((c: any) => c.name).join(', ')}.`} value={cs.every(on)} onChange={(v) => setCh(Object.fromEntries(cs.map((c: any) => [c.category, v])))} />{cs.map((c: any) => <Check key={c.category} label={c.name} detail={c.wording} value={on(c)} onChange={(v) => setCh({ ...ch, [c.category]: v })} />)}<Btn label="Save WhatsApp choices" busy={a.busy} onPress={() => { setOk(false); a.run(async () => { const d = cs.filter((c: any) => on(c) !== c.granted); if (d.length) await api('PUT', '/me/whatsapp', { source: SOURCE, choices: d.map((c: any) => ({ category: c.category, granted: on(c), versionId: c.versionId })) }); await w.reload(); setCh({}); setOk(true) }) }} /></Page> }
+export default () => <Need why="Sign in to choose WhatsApp messages."><W /></Need>

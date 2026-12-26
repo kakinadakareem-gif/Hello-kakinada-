@@ -782,6 +782,7 @@ model WaRecipient {
   @@unique([campaignId, contactId])
   @@index([campaignId, status, nextAttemptAt])
   @@index([contactId, submittedAt])
+  @@index([submittedAt, contactId])
 }
 
 // ───────────── Notifications, jobs, operations ─────────────

@@ -55,6 +55,8 @@ const CampaignIn = z.object({ name: z.string().trim().min(3).max(120), category:
 const matches = (a: z.infer<typeof Audience>): Prisma.WaContactWhereInput => ({ ...(a.listIds.length && { lists: { some: { listId: { in: a.listIds } } } }), ...(a.profileKeys.length && { OR: [{ profileKey: { in: a.profileKeys } }, { user: { extraProfiles: { some: { profileType: { key: { in: a.profileKeys } } } } } }] }), ...(a.locationIds.length && { locationId: { in: a.locationIds } }) })
 /* Whatever the filters select, only people with a current, evidenced opt-in for this exact category and no opt-out remain. */
 export async function resolveAudience(a: z.infer<typeof Audience>, category: WaCategory) {
+  /* Choosing a mandal or district includes every place inside it. */
+  if (a.locationIds.length) { const all = [...a.locationIds]; let level = all; while (level.length) { level = (await db.location.findMany({ where: { parentId: { in: level } }, select: { id: true } })).map((x) => x.id).filter((x) => !all.includes(x)); all.push(...level) } a = { ...a, locationIds: all } }
   const cfg = await setting('whatsapp'), since = addDays(new Date(), -7), eligible: string[] = [], ex = { noConsent: 0, optedOut: 0, frequencyCap: 0 }; let selected = 0, cursor: string | undefined
   for (;;) {
     const rows = await db.waContact.findMany({ where: matches(a), orderBy: { id: 'asc' }, take: 1000, ...(cursor && { skip: 1, cursor: { id: cursor } }), select: { id: true, phone: true } }); if (!rows.length) break
@@ -158,15 +160,16 @@ export async function sendTick(o: { ignoreQuietHours?: boolean } = {}): Promise<
     if (c.template.status !== 'APPROVED') { await pause(c.id, `Template status is ${c.template.status}`); continue }
     if (limit === undefined) { await pause(c.id, 'Meta did not report a sending limit. Check the account before resuming.'); continue }
     const batch = await db.waRecipient.findMany({ where: { campaignId: c.id, status: 'QUEUED', nextAttemptAt: { lte: new Date() } }, take: cfg.batchSize, include: { contact: true } })
+    /* Meta counts unique people over a rolling day, so load who was reached once per batch and add to it while sending. */
+    const day = new Date(Date.now() - 86400_000), reached = new Set((await db.waRecipient.findMany({ where: { submittedAt: { gt: day } }, distinct: ['contactId'], select: { contactId: true } })).map((x) => x.contactId))
     for (const r of batch) {
       if ((await db.waCampaign.findUnique({ where: { id: c.id }, select: { status: true } }))?.status !== 'RUNNING') break
-      const day = new Date(Date.now() - 86400_000), reached = await db.waRecipient.findMany({ where: { submittedAt: { gt: day } }, distinct: ['contactId'], select: { contactId: true } })
-      if (limit !== null && reached.length >= limit && !reached.some((x) => x.contactId === r.contactId)) return sent
+      if (limit !== null && reached.size >= limit && !reached.has(r.contactId)) return sent
       /* Consent is checked again at the last moment: someone may have opted out since approval. */
       const consent = (await currentConsent(r.contactId)).get(c.category), stop = await db.waSuppression.findUnique({ where: { phone: r.contact.phone } }), week = await db.waRecipient.count({ where: { contactId: r.contactId, submittedAt: { gt: addDays(new Date(), -7) } } })
       if (stop || !consent?.granted || (c.category !== 'EMERGENCY' && week >= cfg.maxPerContact7Days)) { await db.waRecipient.updateMany({ where: { id: r.id, status: 'QUEUED' }, data: { status: 'SKIPPED', error: stop || !consent?.granted ? 'Opted out' : 'Weekly limit reached' } }); continue }
       if (!(await db.waRecipient.updateMany({ where: { id: r.id, status: 'QUEUED' }, data: { status: 'SENDING', attempts: { increment: 1 }, nextAttemptAt: new Date() } })).count) continue
-      try { const id = await whatsapp.sendTemplate(r.contact.phone, c.template.name, c.template.language, json<string[]>(c.variables, []).map((v) => v.replace(/\{name\}/g, r.contact.name?.split(' ')[0] || 'there'))); await db.waRecipient.update({ where: { id: r.id }, data: { status: 'SUBMITTED', messageId: id, submittedAt: new Date() } }); sent++ }
+      try { const id = await whatsapp.sendTemplate(r.contact.phone, c.template.name, c.template.language, json<string[]>(c.variables, []).map((v) => v.replace(/\{name\}/g, r.contact.name?.split(' ')[0] || 'there'))); await db.waRecipient.update({ where: { id: r.id }, data: { status: 'SUBMITTED', messageId: id, submittedAt: new Date() } }); reached.add(r.contactId); sent++ }
       catch (e: any) {
         const w = e instanceof WaError ? e : new WaError('UNKNOWN', e.message, 'permanent'), d = { errorCode: w.code, error: w.message }
         if (w.kind === 'restricted') { await db.waRecipient.update({ where: { id: r.id }, data: { status: 'QUEUED', ...d } }); await pause(c.id, `Meta reported: ${w.message} (${w.code})`); break }

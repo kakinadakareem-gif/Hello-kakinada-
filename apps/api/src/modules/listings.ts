@@ -152,7 +152,9 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 
 export const single = (req: any, res: any, next: any) => upload.single('file')(req, res, (e: any) => next(e ? bad('UPLOAD', e.code === 'LIMIT_FILE_SIZE' ? 'The file is larger than 10 MB.' : 'The upload failed.') : undefined))
 /* Every photo is decoded and written again: this proves it is an image and drops hidden data such as GPS position. */
 export async function storeImage(buf: Buffer, ownerId: string | null) {
-  let img; try { img = sharp(buf, { limitInputPixels: 50_000_000, failOn: 'error' }); const m = await img.metadata(); if (!['jpeg', 'png', 'webp', 'heif', 'gif'].includes(m.format ?? '')) throw 0 } catch { throw bad('NOT_IMAGE', 'Upload a JPG, PNG or WebP photo.') }
+  /* Only real JPEG, PNG or WebP bytes reach the image library, whatever the file is called. */
+  const isImage = buf.subarray(0, 3).toString('hex') === 'ffd8ff' || buf.subarray(0, 8).toString('hex') === '89504e470d0a1a0a' || (buf.subarray(0, 4).toString('latin1') === 'RIFF' && buf.subarray(8, 12).toString('latin1') === 'WEBP'); if (!isImage) throw bad('NOT_IMAGE', 'Upload a JPG, PNG or WebP photo.')
+  let img; try { img = sharp(buf, { limitInputPixels: 50_000_000, failOn: 'error' }); const m = await img.metadata(); if (!['jpeg', 'png', 'webp'].includes(m.format ?? '')) throw 0 } catch { throw bad('NOT_IMAGE', 'Upload a JPG, PNG or WebP photo.') }
   let full, thumb; try { full = await img.clone().rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer({ resolveWithObject: true }); thumb = await img.clone().rotate().resize(480, 360, { fit: 'cover' }).webp({ quality: 75 }).toBuffer() } catch { throw bad('NOT_IMAGE', 'This photo is damaged. Please try another.') }
   const base = `${new Date().toISOString().slice(0, 7)}/${randomUUID()}`, key = `${base}.webp`, thumbKey = `${base}-t.webp`
   await storage.put(key, full.data, 'image/webp'); await storage.put(thumbKey, thumb, 'image/webp')

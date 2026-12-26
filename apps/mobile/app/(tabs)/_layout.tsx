@@ -1,0 +1,6 @@
+import Ionicons from '@expo/vector-icons/Ionicons'
+import { Tabs } from 'expo-router'
+import { C, F } from '@/components/ui'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import { useApp } from '@/lib/state'
+export default function L() { const { me } = useApp(), I = (n: any) => ({ color, size }: any) => <Ionicons name={n} size={size} color={color} />; return <Tabs screenOptions={{ headerStyle: { backgroundColor: C.sea }, headerTintColor: '#fff', headerTitleStyle: { fontFamily: F.x, fontSize: 21 }, tabBarActiveTintColor: C.sea, tabBarInactiveTintColor: C.soft, tabBarLabelStyle: { fontFamily: F.b, fontSize: 13, lineHeight: 20 }, tabBarIconStyle: { height: 26 }, tabBarStyle: { height: 62 + useSafeAreaInsets().bottom, paddingTop: 4 } }}><Tabs.Screen name="index" options={{ title: 'Hello Kakinada', tabBarLabel: 'Home', tabBarIcon: I('home-outline') }} /><Tabs.Screen name="search" options={{ title: 'Search', tabBarIcon: I('search-outline') }} /><Tabs.Screen name="add" options={{ title: 'Add a listing', tabBarLabel: 'Add', tabBarIcon: I('add-circle-outline') }} /><Tabs.Screen name="account" options={{ title: 'My account', tabBarLabel: 'Account', tabBarIcon: I('person-outline'), tabBarBadge: me?.unread || undefined }} /></Tabs> }

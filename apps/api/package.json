@@ -1,18 +1,48 @@
 {
-  "name": "@hk/api", "private": true, "type": "module", "version": "2.0.0-alpha.1",
+  "name": "@hk/api",
+  "private": true,
+  "type": "module",
+  "version": "2.0.0-alpha.1",
   "scripts": {
-    "generate": "prisma generate", "dev": "tsx watch src/server.ts", "worker": "tsx src/worker.ts",
-    "start": "tsx src/server.ts", "migrate": "prisma migrate deploy", "migrate:sql": "tsx scripts/apply-migrations.ts",
-    "seed": "tsx prisma/seed.ts", "import:wp": "tsx scripts/import-wordpress.ts",
-    "typecheck": "tsc --noEmit", "test": "tsx --test --test-concurrency=1 test/*.test.ts"
+    "generate": "prisma generate",
+    "dev": "tsx watch src/server.ts",
+    "worker": "tsx src/worker.ts",
+    "start": "tsx src/server.ts",
+    "migrate": "prisma migrate deploy",
+    "migrate:sql": "tsx scripts/apply-migrations.ts",
+    "seed": "tsx prisma/seed.ts",
+    "import:wp": "tsx scripts/import-wordpress.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test --test-concurrency=1 test/*.test.ts"
   },
   "dependencies": {
-    "@aws-sdk/client-s3": "^3", "@prisma/adapter-mariadb": "^7.10.1", "@prisma/client": "^7.10.1", "bcryptjs": "^3",
-    "cookie-parser": "^1", "cors": "^2", "express": "^5", "google-auth-library": "^10", "helmet": "^8", "multer": "^2",
-    "mariadb": "^3", "nodemailer": "^7", "sharp": "^0.34", "swagger-ui-dist": "^5", "tsx": "^4", "exceljs": "^4", "zod": "^4"
+    "@aws-sdk/client-s3": "^3",
+    "@prisma/adapter-mariadb": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "bcryptjs": "^3",
+    "cookie-parser": "^1",
+    "cors": "^2",
+    "exceljs": "^4.4.0",
+    "express": "^5",
+    "google-auth-library": "^10",
+    "helmet": "^8",
+    "mariadb": "^3",
+    "multer": "^2",
+    "nodemailer": "^11.3.0",
+    "sharp": "^0.35.6",
+    "swagger-ui-dist": "^5",
+    "tsx": "^4",
+    "zod": "^4"
   },
   "devDependencies": {
-    "@prisma/internals": "^7.10.1", "@types/cookie-parser": "^1", "@types/cors": "^2", "@types/express": "^5", "@types/multer": "^2",
-    "@types/node": "^22", "@types/nodemailer": "^7", "prisma": "^7.10.1", "typescript": "^5.9"
+    "@prisma/internals": "^7.10.1",
+    "@types/cookie-parser": "^1",
+    "@types/cors": "^2",
+    "@types/express": "^5",
+    "@types/multer": "^2",
+    "@types/node": "^22",
+    "@types/nodemailer": "^7",
+    "prisma": "^7.10.1",
+    "typescript": "^5.9"
   }
 }

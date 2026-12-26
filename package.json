@@ -1,9 +1,24 @@
 {
-  "name": "hellokakinada", "private": true, "version": "2.0.0-alpha.1",
-  "workspaces": ["apps/api", "apps/web", "apps/admin"],
+  "name": "hellokakinada",
+  "private": true,
+  "version": "2.0.0-alpha.1",
+  "workspaces": [
+    "apps/api",
+    "apps/web",
+    "apps/admin"
+  ],
   "scripts": {
-    "api": "npm run dev -w apps/api", "worker": "npm run worker -w apps/api",
-    "web": "npm run dev -w apps/web", "admin": "npm run dev -w apps/admin",
-    "test": "npm test -w apps/api", "typecheck": "npm run typecheck --workspaces --if-present"
+    "api": "npm run dev -w apps/api",
+    "worker": "npm run worker -w apps/api",
+    "web": "npm run dev -w apps/web",
+    "admin": "npm run dev -w apps/admin",
+    "test": "npm test -w apps/api",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "overrides": {
+    "exceljs": {
+      "unzipper": "0.12.5",
+      "uuid": "^11.1.1"
+    }
   }
 }

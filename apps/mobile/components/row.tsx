@@ -1,0 +1,6 @@
+import { Image } from 'expo-image'
+import { useRouter } from 'expo-router'
+import { Pressable, View } from 'react-native'
+import { ago, facts, lead } from '@/lib/format'
+import { C, T, Tag } from './ui'
+export function ListingRow({ l }: { l: any }) { const r = useRouter(), f = lead(l); return <Pressable accessibilityRole="link" accessibilityLabel={[l.title, f, ...facts(l), l.location?.name].filter(Boolean).join(', ')} onPress={() => r.push(`/listing/${l.slug}`)} style={({ pressed }) => ({ flexDirection: 'row', gap: 12, paddingVertical: 12, borderBottomWidth: 1, borderColor: C.line, backgroundColor: pressed ? C.salt : '#fff', ...(l.featured && { borderLeftWidth: 5, borderLeftColor: C.turmeric, paddingLeft: 12 }) })}>{l.images[0] && <Image source={l.images[0].thumb} style={{ width: 100, height: 76, borderRadius: 3 }} contentFit="cover" />}<View style={{ flex: 1 }}><T v="h3">{l.title}</T>{f && <T b c={C.deep}>{f}</T>}<T v="s" c={C.soft}>{[...facts(l), l.location?.name].filter(Boolean).join(', ')}</T><View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 3 }}>{l.verified && <Tag t="Verified by staff" bg={C.leaf} c="#fff" />}<T v="s" c={C.soft}>Added {ago(l.publishedAt)}</T></View></View></Pressable> }
