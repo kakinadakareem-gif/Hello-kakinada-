@@ -9,6 +9,7 @@ export const mobile = (v: string) => { const m = parseMobile(v); if (!m) throw b
 /* Business phones may be landlines. */
 export const parsePhone = (v: string) => { const m = parseMobile(v); if (m) return m; const d = v.replace(/\D/g, '').replace(/^91(?=\d{10}$)/, '').replace(/^0/, ''); return /^[1-9]\d{9}$/.test(d) ? '+91' + d : null }
 export const maskPhone = (p: string) => p.slice(0, 5) + '•••••' + p.slice(-2)
+export const maskEmail = (e: string) => e.replace(/^(.{1,2})[^@]*/, '$1•••')
 export const slugify = (s: string) => s.normalize('NFKD').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 90) || 'item'
 export const suffix = () => randomBytes(3).toString('hex')
 export async function uniqueSlug(base: string, taken: (s: string) => Promise<unknown>) { const b = slugify(base); if (!(await taken(b))) return b; for (;;) { const s = `${b}-${suffix()}`; if (!(await taken(s))) return s } }

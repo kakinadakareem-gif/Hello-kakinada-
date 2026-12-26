@@ -114,6 +114,10 @@ model OtpChallenge {
   id          String     @id @default(cuid())
   mobile      String     @db.VarChar(20)
   purpose     OtpPurpose
+  /// Set when the code went by email: the address it proves. The mobile is then only what the person typed
+  email       String?
+  /// The account a sign-in or reset code sent by email belongs to
+  userId      String?
   codeHash    String     @db.VarChar(64)
   attempts    Int        @default(0)
   sends       Int        @default(1)

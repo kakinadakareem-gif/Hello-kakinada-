@@ -32,7 +32,7 @@ test('OTP: wrong codes run out, cooldown and expiry hold, nothing is stored in p
   assert.equal((await call('POST', '/auth/otp/verify', { challengeId: c.body.challengeId, code: outbox.at(-1)!.code })).body.error.code, 'OTP_EXPIRED')
 })
 test('OTP: a number has an hourly limit', async () => { const m = newMobile(); await db.rateLimit.deleteMany(); let last = 0; for (let i = 0; i < 6; i++) { last = (await call('POST', '/auth/otp/request', { mobile: m, purpose: 'REGISTER' })).status; await db.otpChallenge.updateMany({ data: { createdAt: new Date(Date.now() - 7200_000) } }) } assert.equal(last, 429); await db.rateLimit.deleteMany() })
-test('sign-in codes do not reveal who has an account', async () => { const n = outbox.length, r = await call('POST', '/auth/otp/request', { mobile: newMobile(), purpose: 'LOGIN' }); assert.equal(r.status, 200); assert.deepEqual(Object.keys(r.body).sort(), ['challengeId', 'expiresInSec', 'resendInSec']); assert.equal(outbox.length, n) })
+test('sign-in codes do not reveal who has an account', async () => { const n = outbox.length, r = await call('POST', '/auth/otp/request', { mobile: newMobile(), purpose: 'LOGIN' }); assert.equal(r.status, 200); assert.deepEqual(Object.keys(r.body).sort(), ['challengeId', 'channel', 'expiresInSec', 'resendInSec']); assert.equal(outbox.length, n) })
 test('password, OTP sign-in and reset', async () => {
   const u = await user('Login User'); assert.equal((await call('POST', '/auth/login', { identifier: u.mobile.slice(3), password: 'a-good-password' })).status, 200); assert.equal((await call('POST', '/auth/login', { identifier: u.mobile, password: 'wrong-password' })).status, 401)
   assert.ok((await call('POST', '/auth/login/otp', { ticket: await otp(u.mobile, 'LOGIN') })).body.token)

@@ -47,16 +47,22 @@ Create a **new, empty** MySQL database first. The tables are created when the AP
 | `ADMIN_URL` | `https://admin.hellokakinada.in` |
 | `APP_SECRET`, `CRON_SECRET` | Two different long random texts |
 | `TRUST_PROXY` | `1` |
-| `OTP_PROVIDER` | `msg91`, with `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID` |
+| `OTP_PROVIDER` | `email` until SMS is approved, with `SMTP_USER` (a Hostinger mailbox) and `SMTP_PASSWORD`. Then `msg91`, with `MSG91_AUTH_KEY` and `MSG91_OTP_TEMPLATE_ID` |
 | `PAYMENT_PROVIDER`, `WHATSAPP_PROVIDER` | `off` until you have the keys |
 | `STORAGE_PROVIDER` | `s3` with the `S3_…` values, or `local` with `UPLOAD_DIR` outside the website folder |
-| `SEED_ON_START`, `ADMIN_MOBILE`, `ADMIN_PASSWORD` | First start only. Remove them afterwards |
+| `SEED_ON_START`, `ADMIN_MOBILE`, `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First start only. Remove them afterwards |
 
 Open `https://api.hellokakinada.in/health`. It must show `{"ok":true}`. Then add this cron job for every minute:
 
 ```bash
 curl -s -X POST -H "x-cron-secret: YOUR_CRON_SECRET" https://api.hellokakinada.in/internal/burst
 ```
+
+## Codes by email, then by SMS
+
+With `OTP_PROVIDER=email`, registration asks for a mobile number and an email address, and the code goes to the email. The mobile is stored as not verified, and gets no WhatsApp messages.
+
+When DLT and MSG91 are ready, set the two MSG91 values and `OTP_PROVIDER=msg91`, then restart. No code changes. People who joined by email prove their number by SMS once, at their next sign-in.
 
 ## Changing the database
 

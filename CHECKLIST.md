@@ -17,7 +17,7 @@
 | 2 | Find missing, wrong and disconnected features | Tested | “Mistakes found and fixed” below |
 | 3 | Google Sheets forwarding and its status | Ready, not proven | `integrations.test.ts` runs the real script that goes into your sheet. Needs your sheet |
 | 4 | WordPress and HivePress migration | Ready, not proven | `import.test.ts`, on a database laid out like your live plugins. Needs your export |
-| 5 | Mandatory mobile OTP with MSG91 | Rules tested; MSG91 not proven | `auth.test.ts`, `integrations.test.ts`. Needs MSG91 and DLT |
+| 5 | Mandatory mobile OTP with MSG91. Codes go by email until DLT is approved, by the owner’s choice of 26 December 2026 | Rules tested; MSG91 not proven | `auth.test.ts`, `integrations.test.ts`. Needs MSG91 and DLT |
 | 6 | Standalone admin application | Tested | `e2e/admin.py`, `e2e/roles.py` |
 | 7 | WhatsApp Business Cloud API | Ready, not proven | `whatsapp.test.ts`, `integrations.test.ts`. Needs Meta |
 | 8 | Razorpay | Ready, not proven | `leads-payments.test.ts`, `integrations.test.ts`. Needs test keys |

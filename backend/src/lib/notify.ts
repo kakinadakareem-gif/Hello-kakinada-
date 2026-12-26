@@ -1,6 +1,6 @@
-import nodemailer from 'nodemailer'
 import { env } from '../config.ts'
 import { db, json, type Tx } from './db.ts'
+import { mailer, mailFrom } from './mail.ts'
 import { enqueue } from './queue.ts'
 export const NOTIFICATION_TYPES = { LISTING: 'Listing approvals and changes', LEAD: 'New enquiries', MESSAGE: 'Messages', PAYMENT: 'Payments and receipts', SUBSCRIPTION: 'Plan expiry reminders', JOB_ALERT: 'Job alerts', LOCAL: 'Local updates' } as const
 export type NotificationType = keyof typeof NOTIFICATION_TYPES | 'SYSTEM'
@@ -11,7 +11,7 @@ export async function notify(n: { userId: string; type: NotificationType; title:
   const row = await c.notification.create({ data: n })
   await enqueue('notification.deliver', { id: row.id }, { tx, uniqueKey: `notify:${row.id}` })
 }
-export const mailer = env.SMTP_URL ? nodemailer.createTransport(env.SMTP_URL) : null
+export { mailer }
 export async function deliver({ id }: { id: string }) {
   const n = await db.notification.findUnique({ where: { id }, include: { user: { include: { pushTokens: true, notificationPrefs: true } } } })
   if (!n) return
@@ -35,7 +35,7 @@ export async function deliver({ id }: { id: string }) {
     const r = await fetch('https://api.onesignal.com/notifications', { method: 'POST', headers: { authorization: `Key ${env.ONESIGNAL_API_KEY}`, 'content-type': 'application/json' }, body: JSON.stringify({ app_id: env.ONESIGNAL_APP_ID, target_channel: 'push', include_aliases: { external_id: [n.userId] }, headings: { en: n.title }, contents: { en: n.body }, url: env.WEB_URL + (n.link ?? '/dashboard/notifications/') }), signal: AbortSignal.timeout(10_000) }), j: any = await r.json().catch(() => ({}))
     if (!r.ok) throw new Error(`OneSignal: ${JSON.stringify(j.errors ?? r.status).slice(0, 300)}`); if (!j.id) return 'skip'
   })
-  if (n.user.email && pref?.email !== false) await once('email', n.user.email, mailer && (async () => { await mailer.sendMail({ from: env.MAIL_FROM, to: n.user.email!, subject: n.title, text: `${n.body}\n\n${n.link ? env.WEB_URL + n.link : env.WEB_URL}` }) }))
+  if (n.user.email && pref?.email !== false) await once('email', n.user.email, mailer && (async () => { await mailer!.sendMail({ from: mailFrom, to: n.user.email!, subject: n.title, text: `${n.body}\n\n${n.link ? env.WEB_URL + n.link : env.WEB_URL}` }) }))
   if (errors.length) throw new Error(errors.join('; '))
 }
 

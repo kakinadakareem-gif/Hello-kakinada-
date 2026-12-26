@@ -11,7 +11,7 @@ const Env = z.object({
   ADMIN_URL: z.string().default('http://localhost:3001'),
   APP_SECRET: z.string().min(32),
   COOKIE_DOMAIN: s, TRUST_PROXY: z.coerce.number().default(0),
-  OTP_PROVIDER: z.enum(['console', 'msg91']).default('console'), MSG91_AUTH_KEY: s, MSG91_OTP_TEMPLATE_ID: s,
+  OTP_PROVIDER: z.enum(['console', 'email', 'msg91']).default('console'), MSG91_AUTH_KEY: s, MSG91_OTP_TEMPLATE_ID: s,
   PAYMENT_PROVIDER: z.enum(['mock', 'razorpay', 'off']).default('mock'), RAZORPAY_KEY_ID: s, RAZORPAY_KEY_SECRET: s, RAZORPAY_WEBHOOK_SECRET: s,
   WHATSAPP_PROVIDER: z.enum(['mock', 'meta', 'off']).default('mock'), WHATSAPP_PHONE_NUMBER_ID: s, WHATSAPP_BUSINESS_ACCOUNT_ID: s,
   WHATSAPP_ACCESS_TOKEN: s, WHATSAPP_APP_SECRET: s, WHATSAPP_VERIFY_TOKEN: s, WHATSAPP_API_VERSION: z.string().default('v24.0'),
@@ -23,7 +23,8 @@ const Env = z.object({
   ONESIGNAL_APP_ID: s, ONESIGNAL_API_KEY: s, GOOGLE_SERVICE_ACCOUNT_JSON: s, GA4_PROPERTY_ID: s, MSG91_WEBHOOK_SECRET: s, CRON_SECRET: s,
   /* Only tests change these three. */
   RAZORPAY_API: z.string().default('https://api.razorpay.com/v1'), MSG91_API: z.string().default('https://control.msg91.com/api/v5'), GRAPH_API: z.string().default('https://graph.facebook.com'),
-  SMTP_URL: s, MAIL_FROM: z.string().default('Hello Kakinada <no-reply@hellokakinada.in>'),
+  /* Either one SMTP_URL, or the mailbox address and its password. */
+  SMTP_URL: s, SMTP_HOST: z.string().default('smtp.hostinger.com'), SMTP_PORT: z.coerce.number().default(465), SMTP_USER: s, SMTP_PASSWORD: s, MAIL_FROM: s,
 })
 export const env = Env.parse(process.env)
 export const isProd = env.NODE_ENV === 'production'
@@ -38,6 +39,7 @@ if (isProd) {
   if (env.APP_SECRET.startsWith('development')) bad.push('APP_SECRET is the development value')
   if (!env.API_URL.startsWith('https://')) bad.push('API_URL is not https')
   need(env.OTP_PROVIDER === 'msg91', ['MSG91_AUTH_KEY', 'MSG91_OTP_TEMPLATE_ID'])
+  if (env.OTP_PROVIDER === 'email' && !env.SMTP_URL) need(true, ['SMTP_USER', 'SMTP_PASSWORD'])
   need(env.PAYMENT_PROVIDER === 'razorpay', ['RAZORPAY_KEY_ID', 'RAZORPAY_KEY_SECRET', 'RAZORPAY_WEBHOOK_SECRET'])
   need(env.WHATSAPP_PROVIDER === 'meta', ['WHATSAPP_PHONE_NUMBER_ID', 'WHATSAPP_BUSINESS_ACCOUNT_ID', 'WHATSAPP_ACCESS_TOKEN', 'WHATSAPP_APP_SECRET', 'WHATSAPP_VERIFY_TOKEN'])
   need(env.STORAGE_PROVIDER === 's3', ['S3_ENDPOINT', 'S3_BUCKET', 'S3_ACCESS_KEY_ID', 'S3_SECRET_ACCESS_KEY', 'S3_PUBLIC_URL'])
