@@ -53,11 +53,7 @@ If Prisma's own engine cannot be downloaded on a machine, `npm run migrate:sql -
 
 ### On the Business plan instead
 
-Create three Node.js websites from the same repository, with `npm run start -w apps/api`, `-w apps/web` and `-w apps/admin`. Set `CRON_SECRET`, then add this cron job for every minute:
-
-```bash
-curl -s -X POST -H "x-cron-secret: YOUR_SECRET" https://api.hellokakinada.in/internal/burst
-```
+Follow `DEPLOY-HOSTINGER-VERCEL.md`: website and API on Hostinger, admin panel on Vercel.
 
 ## 4. Connect the outside services
 

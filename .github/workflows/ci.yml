@@ -13,5 +13,5 @@ jobs:
       - run: npm run generate -w apps/api && npm run migrate -w apps/api
       - run: pip install 'moto[server]'   # an S3 server for the photo storage test
       - run: npm test
-      - run: npm run build -w apps/web && npm run build -w apps/admin && npm run typecheck
+      - run: npm run build:web && npm run build -w apps/admin && npm run typecheck
       - run: cd apps/mobile && npm ci && npm run typecheck && npm run bundle

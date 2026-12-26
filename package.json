@@ -13,12 +13,19 @@
     "web": "npm run dev -w apps/web",
     "admin": "npm run dev -w apps/admin",
     "test": "npm test -w apps/api",
-    "typecheck": "npm run typecheck --workspaces --if-present"
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "build:api": "npm run build -w apps/api",
+    "build:web": "npm run build:hostinger -w apps/web",
+    "start:api": "node apps/api/server.js",
+    "start:web": "node apps/web/server.js"
   },
   "overrides": {
     "exceljs": {
       "unzipper": "0.12.5",
       "uuid": "^11.1.1"
     }
+  },
+  "engines": {
+    "node": ">=22.12 <25"
   }
 }
