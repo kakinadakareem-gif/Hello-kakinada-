@@ -1,6 +1,6 @@
 # Hello Kakinada 2.0 deployment guide
 
-Dec 26, 2026 · @Hellokakinada
+26 December 2026. The VPS route is in `DEPLOY.md`.
 
 One GitHub repository runs everything: the API, website and MySQL on Hostinger, the admin panel on Vercel, and the Android and iOS app through the same API. The new site runs at `new.hellokakinada.in` first, so the live WordPress site is not touched until you choose to switch.
 
@@ -11,20 +11,6 @@ GitHub main ──► Hostinger: website ─► API ─► MySQL
             └─► Vercel: admin panel ─► API
 Expo build ───► phones: React Native app ─► API
 ```
-
-GitHub repository · web, api, admin and mobile folders\
-merge to main\
-merge to main\
-you start a build\
-Hostinger\
-Vercel\
-Phones, built by Expo\
-Website · new.hellokakinada.in\
-Backend API · api.hellokakinada.in\
-MySQL database · only the API connects to it\
-Admin panel · admin.hellokakinada.in\
-React Native app · Android and iPhone\
-code is deployed · requests while people use it
 
 The website, admin panel and app never touch MySQL directly. Follow the steps in order, because each one needs the address made before it.
 

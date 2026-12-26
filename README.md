@@ -66,7 +66,7 @@ python3 e2e/one_backend.py
 
 ## Production
 
-Follow `docs/DEPLOY.md`.
+Hostinger and Vercel from this one repository: `docs/DEPLOY-HOSTINGER-VERCEL.md`. A VPS instead: `docs/DEPLOY.md`.
 
 ## More
 
