@@ -1,0 +1,50 @@
+import { after, before, test } from 'node:test'
+import assert from 'node:assert/strict'
+import sharp from 'sharp'
+import { business, call, cat, close, db, published, reset, staff, user } from './helpers.ts'
+const { maintenance } = await import('../src/modules/maintenance.ts')
+after(close)
+let A: any, B: any, O: any; before(async () => { await reset(); A = await user('Asha Rao'); B = await user('Bala Kumar'); O = await staff('Owner') })
+const photo = async (token: string, buf?: Buffer) => { const f = new FormData(); f.append('file', new Blob([new Uint8Array(buf ?? (await sharp({ create: { width: 800, height: 600, channels: 3, background: '#0a6' } }).withExif({ IFD0: { Copyright: 'SECRETEXIF' } }).jpeg().toBuffer()))]), 'a.jpg'); return call('POST', '/media', f, { token }) }
+test('a listing is not public until staff approve it', async () => {
+  const l = await call('POST', '/me/listings', await business(), { token: A.token }); assert.equal(l.status, 201); assert.equal(l.body.status, 'PENDING')
+  assert.equal((await call('GET', `/listings/${l.body.slug}`)).status, 404); assert.equal((await call('GET', '/listings?q=Tiffin')).body.total, 0)
+  assert.equal((await call('POST', `/admin/listings/${l.body.id}/status`, { action: 'reject' }, O)).status, 422, 'a rejection needs a reason')
+  assert.equal((await call('POST', `/admin/listings/${l.body.id}/status`, { action: 'request-changes', reason: 'Add the address' }, O)).status, 204); assert.equal((await call('GET', `/me/listings/${l.body.id}`, undefined, { token: A.token })).body.statusReason, 'Add the address')
+  assert.equal((await call('PUT', `/me/listings/${l.body.id}`, await business({ address: 'Main Road' }), { token: A.token })).body.status, 'PENDING'); await call('POST', `/admin/listings/${l.body.id}/status`, { action: 'approve' }, O)
+  const g = await call('GET', `/listings/${l.body.slug}`); assert.equal(g.status, 200); assert.equal(g.body.phone, undefined); assert.match(g.body.phoneMasked, /•/); assert.ok(!JSON.stringify(g.body).includes('9876543210'), 'the full phone number is not in the public response')
+  assert.equal((await db.listingStatusHistory.count({ where: { listingId: l.body.id } })), 4); assert.ok((await call('GET', '/me/notifications', undefined, { token: A.token })).body.some((n: any) => n.title === 'Your listing is live'))
+  await call('PUT', `/me/listings/${l.body.id}`, await business({ title: 'Changed after approval' }), { token: A.token }); assert.equal((await call('GET', `/listings/${l.body.slug}`)).status, 404, 'an edit needs a new approval')
+})
+test('nobody can reach another person’s listing, leads, payments or notifications', async () => {
+  const l = await published(A.token, O.admin, { title: 'Private to Asha' }), t = { token: B.token }
+  for (const [m, p, b] of [['GET', `/me/listings/${l.id}`], ['PUT', `/me/listings/${l.id}`, await business()], ['POST', `/me/listings/${l.id}/archive`], ['PATCH', `/me/listings/${l.id}/quick`, { pricePaise: 1 }]] as any) assert.equal((await call(m, p, b, t)).status, 404, `${m} ${p}`)
+  await call('POST', `/listings/${l.id}/leads`, { type: 'ENQUIRY', visitorKey: 'visitor-1', name: 'Customer', phone: '9123456780', consent: true }); const lead = await db.lead.findFirstOrThrow({ where: { listingId: l.id } })
+  assert.equal((await call('GET', '/me/leads', undefined, t)).body.total, 0); assert.equal((await call('PATCH', `/me/leads/${lead.id}`, { status: 'CLOSED' }, t)).status, 404); assert.equal((await call('GET', `/me/leads?listingId=${l.id}`, undefined, t)).body.total, 0); assert.equal((await call('GET', '/me/leads', undefined, { token: A.token })).body.total, 1); assert.equal((await call('GET', '/me/leads')).status, 401)
+})
+test('category rules: jobs, property, events and custom fields', async () => {
+  const t = { token: A.token }, bad = await call('POST', '/me/listings', await business({ categoryId: await cat('jobs') }), t); assert.ok(bad.body.error.details.fields['job.company'])
+  const rent = await call('POST', '/me/listings', await business({ categoryId: await cat('rent') }), t); assert.ok(rent.body.error.details.fields.pricePaise && rent.body.error.details.fields['property.propertyType'])
+  assert.ok((await call('POST', '/me/listings', await business({ categoryId: await cat('events') }), t)).body.error.details.fields['event.startsAt'])
+  const g = await cat('gym'); await call('PUT', `/admin/categories/${g}`, { fields: [{ key: 'trainer', label: 'Trainer available', type: 'select', options: ['Yes', 'No'], required: true }] }, O)
+  assert.ok((await call('POST', '/me/listings', await business({ categoryId: g }), t)).body.error.details.fields['attributes.trainer']); assert.ok((await call('POST', '/me/listings', await business({ categoryId: g, attributes: { trainer: 'Maybe' } }), t)).body.error.details.fields['attributes.trainer']); assert.equal((await call('POST', '/me/listings', await business({ categoryId: g, attributes: { trainer: 'Yes', junk: 1 } }), t)).status, 201)
+  assert.equal((await call('POST', '/me/listings', await business({ website: 'javascript:alert(1)' }), t)).status, 422)
+})
+test('search filters: category, mandal with its localities, job type, work mode, price', async () => {
+  const loc = async (s: string) => (await db.location.findUniqueOrThrow({ where: { slug: s } })).id, end = new Date(Date.now() + 9e8)
+  await published(A.token, O.admin, { title: 'Remote clerk post', categoryId: await cat('jobs'), locationId: await loc('sarpavaram'), job: { company: 'Acme', jobType: 'Part-time', workMode: 'Remote', closingDate: end } }); await published(A.token, O.admin, { title: 'Office clerk post', categoryId: await cat('jobs'), locationId: await loc('tuni'), job: { company: 'Beta', jobType: 'Full-time', workMode: 'On-Site' } })
+  await published(A.token, O.admin, { title: 'Two bedroom flat', categoryId: await cat('rent'), locationId: await loc('sarpavaram'), pricePaise: 900000, property: { propertyType: 'Apartment', bedrooms: 2 } })
+  const n = async (q: string) => (await call('GET', '/listings?' + q)).body.items.map((x: any) => x.title)
+  assert.deepEqual(await n('category=jobs&workMode=Remote'), ['Remote clerk post']); assert.deepEqual(await n('jobType=Full-time'), ['Office clerk post']); assert.deepEqual((await n('q=clerk&location=kakinada')), ['Remote clerk post']); assert.equal((await n('q=clerk&location=kakinada-district')).length, 2); assert.deepEqual(await n('module=PROPERTY_RENT&maxPrice=9000&bedrooms=2'), ['Two bedroom flat']); assert.deepEqual(await n('module=PROPERTY_RENT&maxPrice=8999'), []); assert.deepEqual(await n('q=' + encodeURIComponent('%')), [])
+  assert.equal((await call('GET', '/listings?limit=1000')).status, 422)
+  const j = await db.listing.findFirstOrThrow({ where: { title: 'Remote clerk post' } }); assert.ok(j.expiresAt! < new Date(end.getTime() + 2 * 86400_000), 'a job ends with its closing date')
+})
+test('photos: re-encoded, stripped, limited by plan and not borrowable', async () => {
+  const p = await photo(A.token); assert.equal(p.status, 201); const f = Buffer.from(await (await fetch(p.body.url.replace(/^http:\/\/[^/]+/, (await import('./helpers.ts')).base.replace('/v1', '')))).arrayBuffer()); assert.equal((await sharp(f).metadata()).format, 'webp'); assert.ok(!f.includes('SECRETEXIF'))
+  assert.equal((await photo(A.token, Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'))).body.error.code, 'NOT_IMAGE'); assert.equal((await photo(A.token, Buffer.from('<?php echo 1;'))).body.error.code, 'NOT_IMAGE')
+  assert.equal((await call('POST', '/me/listings', await business({ imageIds: [p.body.id] }), { token: B.token })).status, 422, 'someone else’s photo'); const ids = [p.body.id, (await photo(A.token)).body.id, (await photo(A.token)).body.id]; assert.match((await call('POST', '/me/listings', await business({ imageIds: ids }), { token: A.token })).body.error.details.fields.imageIds, /2 photos/)
+})
+test('reviews wait for approval and the rating follows', async () => { const l = await published(A.token, O.admin, { title: 'Reviewed place' }); assert.equal((await call('POST', `/listings/${l.id}/reviews`, { rating: 5 }, { token: A.token })).status, 400); await call('POST', `/listings/${l.id}/reviews`, { rating: 4, body: 'Good' }, { token: B.token }); assert.equal((await call('GET', `/listings/${l.slug}`)).body.rating.count, 0); const r = await db.review.findFirstOrThrow({ where: { listingId: l.id } }); await call('POST', `/admin/reviews/${r.id}`, { status: 'APPROVED' }, O); assert.deepEqual((await call('GET', `/listings/${l.slug}`)).body.rating, { average: 4, count: 1 }) })
+test('expired listings disappear at once and the worker tells the owner once', async () => { const l = await published(A.token, O.admin, { title: 'Short lived' }); await db.listing.update({ where: { id: l.id }, data: { expiresAt: new Date(Date.now() - 1000) } }); assert.equal((await call('GET', `/listings/${l.slug}`)).status, 404); await maintenance(); await maintenance(); assert.equal((await db.listing.findUniqueOrThrow({ where: { id: l.id } })).status, 'EXPIRED'); assert.equal(await db.notification.count({ where: { title: 'Your listing has expired' } }), 1); assert.equal((await call('POST', `/me/listings/${l.id}/renew`, undefined, { token: A.token })).status, 204) })
+test('renaming or merging a category keeps the old address working', async () => { const p = await cat('pets-shops'), k = await cat('pet-shops'); assert.equal((await call('POST', `/admin/categories/${p}/merge`, { intoId: k }, O)).status, 204); assert.equal((await call('GET', '/redirect?path=/listing-category/pets-shops/')).body.to, '/listing-category/pet-shops/'); await call('PUT', `/admin/categories/${await cat('labs')}`, { slug: 'diagnostic-labs' }, O); assert.equal((await call('GET', '/redirect?path=/listing-category/labs/')).body.to, '/listing-category/diagnostic-labs/') })
+test('every endpoint is documented', async () => { const d = (await call('GET', '/openapi.json')).body; assert.ok(Object.keys(d.paths).length > 90); assert.ok(d.paths['/auth/register'].post.requestBody.content['application/json'].schema.properties.ticket) })

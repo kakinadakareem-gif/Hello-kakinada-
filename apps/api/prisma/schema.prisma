@@ -1,0 +1,900 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+// ───────────── Identity ─────────────
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+model User {
+  id               String    @id @default(cuid())
+  name             String
+  mobile           String?   @unique @db.VarChar(20)
+  mobileVerifiedAt DateTime?
+  email            String?   @unique
+  emailVerifiedAt  DateTime?
+  passwordHash     String?
+  googleSub        String?   @unique
+  status           UserStatus @default(ACTIVE)
+  primaryProfileTypeId String?
+  locationId       String?
+  adminRoleId      String?
+  slug             String    @unique
+  bio              String?   @db.Text
+  avatarKey        String?
+  verifiedAt       DateTime?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  primaryProfileType ProfileType? @relation(fields: [primaryProfileTypeId], references: [id], onDelete: Restrict)
+  location         Location?  @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  adminRole        AdminRole? @relation(fields: [adminRoleId], references: [id], onDelete: Restrict)
+  extraProfiles    UserProfileType[]
+  sessions         Session[]
+  listings         Listing[]
+  favourites       Favourite[]
+  reviews          Review[]
+  payments         Payment[]
+  notifications    Notification[]
+  notificationPrefs NotificationPreference[]
+  pushTokens       PushToken[]
+  ads              Advertisement[]
+  waContact        WaContact?
+
+  @@index([createdAt])
+}
+
+model ProfileType {
+  id        String  @id @default(cuid())
+  key       String  @unique
+  name      String
+  sortOrder Int     @default(0)
+  active    Boolean @default(true)
+  users     User[]
+  extras    UserProfileType[]
+}
+
+model UserProfileType {
+  userId        String
+  profileTypeId String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  profileType   ProfileType @relation(fields: [profileTypeId], references: [id], onDelete: Restrict)
+
+  @@id([userId, profileTypeId])
+}
+
+model AdminRole {
+  id          String @id @default(cuid())
+  name        String @unique
+  permissions Json
+  system      Boolean @default(false)
+  users       User[]
+}
+
+enum SessionKind {
+  USER
+  ADMIN
+}
+
+model Session {
+  id         String      @id @default(cuid())
+  tokenHash  String      @unique @db.VarChar(64)
+  userId     String
+  kind       SessionKind
+  userAgent  String?     @db.VarChar(300)
+  ip         String?     @db.VarChar(64)
+  createdAt  DateTime    @default(now())
+  lastSeenAt DateTime    @default(now())
+  expiresAt  DateTime
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+}
+
+enum OtpPurpose {
+  REGISTER
+  LOGIN
+  RESET_PASSWORD
+  LINK_MOBILE
+  ADMIN_LOGIN
+}
+
+model OtpChallenge {
+  id          String     @id @default(cuid())
+  mobile      String     @db.VarChar(20)
+  purpose     OtpPurpose
+  codeHash    String     @db.VarChar(64)
+  attempts    Int        @default(0)
+  sends       Int        @default(1)
+  lastSentAt  DateTime   @default(now())
+  expiresAt   DateTime
+  verifiedAt  DateTime?
+  ticketHash  String?    @unique @db.VarChar(64)
+  consumedAt  DateTime?
+  sendStatus  String     @default("PENDING") @db.VarChar(20)
+  ip          String?    @db.VarChar(64)
+  createdAt   DateTime   @default(now())
+
+  @@index([mobile, purpose, createdAt])
+}
+
+/// Short-lived proof used between login steps (legacy account linking, Google sign-up, admin second step)
+model AuthTicket {
+  id         String    @id @default(cuid())
+  tokenHash  String    @unique @db.VarChar(64)
+  kind       String    @db.VarChar(30)
+  data       Json
+  expiresAt  DateTime
+  consumedAt DateTime?
+}
+
+model RateLimit {
+  key         String   @id @db.VarChar(180)
+  windowStart DateTime
+  count       Int
+}
+
+// ───────────── Taxonomy ─────────────
+enum LocationType {
+  STATE
+  DISTRICT
+  MANDAL
+  TOWN
+  LOCALITY
+}
+
+model Location {
+  id        String       @id @default(cuid())
+  name      String
+  slug      String       @unique
+  type      LocationType
+  parentId  String?
+  active    Boolean      @default(true)
+  sortOrder Int          @default(0)
+  parent    Location?    @relation("tree", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  children  Location[]   @relation("tree")
+  listings  Listing[]
+  users     User[]
+}
+
+enum ListingModule {
+  BUSINESS
+  JOB
+  PROPERTY_SALE
+  PROPERTY_RENT
+  SERVICE
+  CLASSIFIED
+  EVENT
+  CANDIDATE
+}
+
+model Category {
+  id          String        @id @default(cuid())
+  name        String
+  slug        String        @unique
+  module      ListingModule
+  parentId    String?
+  description String?       @db.Text
+  seoTitle    String?
+  seoDescription String?    @db.Text
+  active      Boolean       @default(true)
+  showOnHome  Boolean       @default(false)
+  sortOrder   Int           @default(0)
+  parent      Category?     @relation("tree", fields: [parentId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  children    Category[]    @relation("tree")
+  fields      CategoryField[]
+  listings    Listing[]
+}
+
+model CategoryField {
+  id         String   @id @default(cuid())
+  categoryId String
+  key        String   @db.VarChar(60)
+  label      String
+  type       String   @db.VarChar(20)
+  options    Json?
+  required   Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  @@unique([categoryId, key])
+}
+
+// ───────────── Listings ─────────────
+enum ListingStatus {
+  DRAFT
+  PENDING
+  CHANGES_REQUESTED
+  PUBLISHED
+  REJECTED
+  SUSPENDED
+  EXPIRED
+  ARCHIVED
+}
+
+model Listing {
+  id            String        @id @default(cuid())
+  slug          String        @unique
+  title         String
+  description   String        @db.Text
+  module        ListingModule
+  status        ListingStatus @default(PENDING)
+  statusReason  String?       @db.Text
+  categoryId    String
+  locationId    String?
+  ownerId       String
+  contactName   String?
+  phone         String?       @db.VarChar(20)
+  whatsapp      String?       @db.VarChar(20)
+  email         String?
+  address       String?       @db.Text
+  mapUrl        String?       @db.Text
+  website       String?       @db.Text
+  hours         Json?
+  social        Json?
+  attributes    Json?
+  pricePaise    BigInt?
+  featuredUntil DateTime?
+  verifiedAt    DateTime?
+  verifiedById  String?
+  seoTitle      String?
+  seoDescription String?      @db.Text
+  ratingAvg     Float         @default(0)
+  ratingCount   Int           @default(0)
+  publishedAt   DateTime?
+  expiresAt     DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  category      Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  location      Location?     @relation(fields: [locationId], references: [id], onDelete: SetNull)
+  owner         User          @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  job           JobDetails?
+  property      PropertyDetails?
+  event         EventDetails?
+  images        ListingImage[]
+  history       ListingStatusHistory[]
+  favourites    Favourite[]
+  reviews       Review[]
+  reports       ListingReport[]
+  leads         Lead[]
+  visitors      ListingVisitor[]
+  subscriptions Subscription[]
+
+  @@index([status, module, publishedAt])
+  @@index([categoryId, status])
+  @@index([ownerId])
+  @@index([expiresAt])
+}
+
+model JobDetails {
+  listingId     String    @id
+  company       String?
+  salaryMin     Int?
+  salaryMax     Int?
+  salaryPeriod  String?   @db.VarChar(20)
+  jobType       String?   @db.VarChar(30)
+  workMode      String?   @db.VarChar(20)
+  experience    String?
+  qualification String?
+  vacancies     Int?
+  applyMethod   String?   @db.Text
+  closingDate   DateTime?
+  listing       Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([jobType])
+  @@index([workMode])
+}
+
+model PropertyDetails {
+  listingId    String    @id
+  propertyType String?   @db.VarChar(40)
+  areaSqft     Int?
+  bedrooms     Int?
+  bathrooms    Int?
+  furnishing   String?   @db.VarChar(30)
+  postedBy     String?   @db.VarChar(20)
+  available    Boolean   @default(true)
+  availableFrom DateTime?
+  listing      Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([propertyType])
+}
+
+model EventDetails {
+  listingId String    @id
+  startsAt  DateTime
+  endsAt    DateTime?
+  venue     String?
+  listing   Listing   @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@index([startsAt])
+}
+
+model ListingImage {
+  id        String  @id @default(cuid())
+  listingId String
+  mediaId   String  @unique
+  sortOrder Int     @default(0)
+  listing   Listing @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  media     Media   @relation(fields: [mediaId], references: [id], onDelete: Restrict)
+}
+
+model Media {
+  id        String   @id @default(cuid())
+  ownerId   String?
+  key       String   @unique
+  thumbKey  String?
+  mime      String   @db.VarChar(40)
+  bytes     Int
+  width     Int?
+  height    Int?
+  createdAt DateTime @default(now())
+  listingImage ListingImage?
+
+  @@index([ownerId])
+}
+
+model ListingStatusHistory {
+  id        String         @id @default(cuid())
+  listingId String
+  from      ListingStatus?
+  to        ListingStatus
+  reason    String?        @db.Text
+  actorId   String?
+  createdAt DateTime       @default(now())
+  listing   Listing        @relation(fields: [listingId], references: [id], onDelete: Cascade)
+}
+
+model Favourite {
+  userId    String
+  listingId String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@id([userId, listingId])
+}
+
+enum ModerationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+model Review {
+  id        String           @id @default(cuid())
+  listingId String
+  userId    String
+  rating    Int
+  body      String?          @db.Text
+  status    ModerationStatus @default(PENDING)
+  createdAt DateTime         @default(now())
+  listing   Listing          @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  user      User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, userId])
+}
+
+model ListingReport {
+  id        String   @id @default(cuid())
+  listingId String
+  userId    String?
+  reason    String   @db.VarChar(40)
+  details   String?  @db.Text
+  resolvedAt DateTime?
+  resolvedById String?
+  createdAt DateTime @default(now())
+  listing   Listing  @relation(fields: [listingId], references: [id], onDelete: Cascade)
+}
+
+// ───────────── Leads ─────────────
+enum Engagement {
+  VIEW
+  NORMAL
+  ENGAGED
+}
+
+enum LeadType {
+  ENQUIRY
+  POPUP
+  WHATSAPP
+  CALL
+  PHONE_REVEAL
+  JOB_APPLICATION
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  CONVERTED
+  CLOSED
+  SPAM
+}
+
+model ListingVisitor {
+  id         String     @id @default(cuid())
+  listingId  String
+  visitorKey String     @db.VarChar(64)
+  engagement Engagement @default(VIEW)
+  visits     Int        @default(1)
+  firstSeenAt DateTime  @default(now())
+  lastSeenAt DateTime   @default(now())
+  listing    Listing    @relation(fields: [listingId], references: [id], onDelete: Cascade)
+
+  @@unique([listingId, visitorKey])
+}
+
+model Lead {
+  id           String     @id @default(cuid())
+  listingId    String
+  ownerId      String
+  userId       String?
+  visitorKey   String?    @db.VarChar(64)
+  type         LeadType
+  source       String     @db.VarChar(20)
+  name         String?
+  phone        String?    @db.VarChar(20)
+  message      String?    @db.Text
+  engagement   Engagement @default(VIEW)
+  status       LeadStatus @default(NEW)
+  consentText  String?    @db.Text
+  forwardState String     @default("PENDING") @db.VarChar(20)
+  forwardedAt  DateTime?
+  anonymisedAt DateTime?
+  createdAt    DateTime   @default(now())
+  listing      Listing    @relation(fields: [listingId], references: [id], onDelete: Cascade)
+  activities   LeadActivity[]
+
+  @@index([ownerId, createdAt])
+  @@index([listingId, visitorKey, type])
+}
+
+model LeadActivity {
+  id        String   @id @default(cuid())
+  leadId    String
+  actorId   String?
+  action    String   @db.VarChar(40)
+  note      String?  @db.Text
+  createdAt DateTime @default(now())
+  lead      Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+}
+
+// ───────────── Money ─────────────
+model SubscriptionPlan {
+  id           String  @id @default(cuid())
+  key          String  @unique
+  name         String
+  description  String? @db.Text
+  pricePaise   Int
+  durationDays Int
+  benefits     Json
+  highlight    Boolean @default(false)
+  active       Boolean @default(true)
+  sortOrder    Int     @default(0)
+  subscriptions Subscription[]
+}
+
+enum SubscriptionStatus {
+  PENDING
+  ACTIVE
+  EXPIRED
+  CANCELLED
+}
+
+model Subscription {
+  id        String             @id @default(cuid())
+  listingId String
+  planId    String
+  status    SubscriptionStatus @default(PENDING)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  cancelledAt DateTime?
+  reminderSentAt DateTime?
+  benefits  Json
+  createdAt DateTime           @default(now())
+  listing   Listing            @relation(fields: [listingId], references: [id], onDelete: Restrict)
+  plan      SubscriptionPlan   @relation(fields: [planId], references: [id], onDelete: Restrict)
+  payment   Payment?
+
+  @@index([status, endsAt])
+}
+
+enum PaymentStatus {
+  CREATED
+  PAID
+  FAILED
+  REFUND_PENDING
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+model Payment {
+  id              String        @id @default(cuid())
+  receiptNo       String?       @unique @db.VarChar(40)
+  userId          String
+  purpose         String        @db.VarChar(20)
+  subscriptionId  String?       @unique
+  advertisementId String?       @unique
+  amountPaise     Int
+  refundedPaise   Int           @default(0)
+  currency        String        @default("INR") @db.VarChar(3)
+  status          PaymentStatus @default(CREATED)
+  provider        String        @db.VarChar(20)
+  providerOrderId String        @unique
+  providerPaymentId String?     @unique
+  failureReason   String?       @db.Text
+  paidAt          DateTime?
+  createdAt       DateTime      @default(now())
+  user            User          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscription    Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  advertisement   Advertisement? @relation(fields: [advertisementId], references: [id], onDelete: Restrict)
+  refunds         Refund[]
+
+  @@index([status, paidAt])
+}
+
+model Refund {
+  id               String   @id @default(cuid())
+  paymentId        String
+  amountPaise      Int
+  reason           String   @db.Text
+  status           String   @default("PENDING") @db.VarChar(20)
+  providerRefundId String?  @unique
+  requestedById    String
+  createdAt        DateTime @default(now())
+  payment          Payment  @relation(fields: [paymentId], references: [id], onDelete: Restrict)
+}
+
+model WebhookEvent {
+  id          String    @id @default(cuid())
+  provider    String    @db.VarChar(20)
+  eventId     String    @db.VarChar(150)
+  type        String    @db.VarChar(80)
+  payload     Json
+  processedAt DateTime?
+  error       String?   @db.Text
+  createdAt   DateTime  @default(now())
+
+  @@unique([provider, eventId])
+}
+
+// ───────────── Advertising ─────────────
+enum AdPlacement {
+  HOME_BANNER
+  POPUP
+  COMBO
+}
+
+model AdPackage {
+  id           String      @id @default(cuid())
+  key          String      @unique
+  name         String
+  placement    AdPlacement
+  pricePaise   Int
+  durationDays Int
+  active       Boolean     @default(true)
+  sortOrder    Int         @default(0)
+  ads          Advertisement[]
+}
+
+enum AdStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  PAUSED
+  ENDED
+}
+
+model Advertisement {
+  id          String    @id @default(cuid())
+  userId      String
+  packageId   String
+  title       String
+  targetUrl   String    @db.Text
+  imageKey    String
+  units       Int       @default(1)
+  startsAt    DateTime
+  endsAt      DateTime
+  status      AdStatus  @default(PENDING)
+  reason      String?   @db.Text
+  paidAt      DateTime?
+  impressions Int       @default(0)
+  clicks      Int       @default(0)
+  createdAt   DateTime  @default(now())
+  user        User      @relation(fields: [userId], references: [id], onDelete: Restrict)
+  package     AdPackage @relation(fields: [packageId], references: [id], onDelete: Restrict)
+  payment     Payment?
+
+  @@index([status, startsAt, endsAt])
+}
+
+// ───────────── WhatsApp ─────────────
+enum WaCategory {
+  JOBS
+  BUSINESS_PROMOTIONS
+  GOVERNMENT_AWARENESS
+  EVENTS_LOCAL
+  EMERGENCY
+}
+
+model WaContact {
+  id         String   @id @default(cuid())
+  phone      String   @unique @db.VarChar(20)
+  name       String?
+  userId     String?  @unique
+  profileKey String?  @db.VarChar(60)
+  locationId String?
+  source     String   @db.VarChar(40)
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  consents   WaConsent[]
+  lists      WaListMember[]
+  recipients WaRecipient[]
+}
+
+model WaConsentVersion {
+  id        String     @id @default(cuid())
+  category  WaCategory
+  version   Int
+  wording   String     @db.Text
+  createdAt DateTime   @default(now())
+  consents  WaConsent[]
+
+  @@unique([category, version])
+}
+
+/// Append-only: the newest row for a contact + category is the current state
+model WaConsent {
+  id         String     @id @default(cuid())
+  seq        Int        @unique @default(autoincrement())
+  contactId  String
+  category   WaCategory
+  granted    Boolean
+  source     String     @db.VarChar(40)
+  versionId  String?
+  evidence   String?    @db.Text
+  createdAt  DateTime   @default(now())
+  contact    WaContact  @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  version    WaConsentVersion? @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@index([contactId, category, seq])
+}
+
+model WaSuppression {
+  phone     String   @id @db.VarChar(20)
+  reason    String   @db.VarChar(40)
+  source    String   @db.VarChar(40)
+  createdAt DateTime @default(now())
+}
+
+model WaList {
+  id        String   @id @default(cuid())
+  name      String   @unique
+  createdAt DateTime @default(now())
+  members   WaListMember[]
+}
+
+model WaListMember {
+  listId    String
+  contactId String
+  list      WaList    @relation(fields: [listId], references: [id], onDelete: Cascade)
+  contact   WaContact @relation(fields: [contactId], references: [id], onDelete: Cascade)
+
+  @@id([listId, contactId])
+}
+
+model WaImport {
+  id         String   @id @default(cuid())
+  fileName   String
+  total      Int
+  created    Int
+  existing   Int
+  duplicates Int
+  invalid    Int
+  errors     Json
+  actorId    String
+  createdAt  DateTime @default(now())
+}
+
+model WaTemplate {
+  id         String   @id @default(cuid())
+  name       String   @db.VarChar(120)
+  language   String   @db.VarChar(12)
+  category   String   @db.VarChar(30)
+  status     String   @db.VarChar(30)
+  quality    String?  @db.VarChar(20)
+  body       String   @db.Text
+  variables  Int      @default(0)
+  syncedAt   DateTime @default(now())
+  campaigns  WaCampaign[]
+
+  @@unique([name, language])
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_APPROVAL
+  SCHEDULED
+  RUNNING
+  PAUSED
+  COMPLETED
+  CANCELLED
+}
+
+model WaCampaign {
+  id          String         @id @default(cuid())
+  name        String
+  category    WaCategory
+  templateId  String
+  variables   Json
+  audience    Json
+  status      CampaignStatus @default(DRAFT)
+  pauseReason String?        @db.Text
+  scheduledAt DateTime?
+  startedAt   DateTime?
+  finishedAt  DateTime?
+  selected    Int            @default(0)
+  excluded    Json?
+  contentHash String?        @db.VarChar(64)
+  createdById String
+  approvedById String?
+  createdAt   DateTime       @default(now())
+  template    WaTemplate     @relation(fields: [templateId], references: [id], onDelete: Restrict)
+  recipients  WaRecipient[]
+
+  @@index([status, scheduledAt])
+}
+
+enum RecipientStatus {
+  QUEUED
+  SENDING
+  SUBMITTED
+  DELIVERED
+  READ
+  FAILED
+  SKIPPED
+  UNKNOWN
+}
+
+model WaRecipient {
+  id          String          @id @default(cuid())
+  campaignId  String
+  contactId   String
+  status      RecipientStatus @default(QUEUED)
+  attempts    Int             @default(0)
+  nextAttemptAt DateTime      @default(now())
+  messageId   String?         @unique
+  errorCode   String?         @db.VarChar(40)
+  error       String?         @db.Text
+  submittedAt DateTime?
+  deliveredAt DateTime?
+  readAt      DateTime?
+  campaign    WaCampaign      @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  contact     WaContact       @relation(fields: [contactId], references: [id], onDelete: Restrict)
+
+  @@unique([campaignId, contactId])
+  @@index([campaignId, status, nextAttemptAt])
+  @@index([contactId, submittedAt])
+}
+
+// ───────────── Notifications, jobs, operations ─────────────
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  type      String    @db.VarChar(40)
+  title     String
+  body      String    @db.Text
+  link      String?   @db.Text
+  dedupeKey String?   @unique @db.VarChar(180)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  deliveries NotificationDelivery[]
+
+  @@index([userId, createdAt])
+}
+
+model NotificationDelivery {
+  id             String   @id @default(cuid())
+  notificationId String
+  channel        String   @db.VarChar(20)
+  target         String   @db.VarChar(180)
+  status         String   @default("QUEUED") @db.VarChar(20)
+  error          String?  @db.Text
+  updatedAt      DateTime @updatedAt
+  notification   Notification @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, channel, target])
+}
+
+model NotificationPreference {
+  userId  String
+  type    String  @db.VarChar(40)
+  push    Boolean @default(true)
+  email   Boolean @default(true)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, type])
+}
+
+model PushToken {
+  token     String   @id @db.VarChar(180)
+  userId    String
+  platform  String   @db.VarChar(10)
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model BackgroundJob {
+  id        String    @id @default(cuid())
+  type      String    @db.VarChar(40)
+  payload   Json
+  uniqueKey String?   @unique @db.VarChar(180)
+  runAt     DateTime  @default(now())
+  attempts  Int       @default(0)
+  maxAttempts Int     @default(5)
+  status    String    @default("QUEUED") @db.VarChar(20)
+  lockedBy  String?   @db.VarChar(60)
+  lockedAt  DateTime?
+  lastError String?   @db.Text
+  createdAt DateTime  @default(now())
+
+  @@index([status, runAt])
+}
+
+model Setting {
+  key       String   @id @db.VarChar(80)
+  value     Json
+  updatedAt DateTime @updatedAt
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  actorId   String?
+  action    String   @db.VarChar(80)
+  entity    String   @db.VarChar(40)
+  entityId  String?
+  data      Json?
+  ip        String?  @db.VarChar(64)
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([entity, entityId])
+}
+
+model ContentPage {
+  id        String   @id @default(cuid())
+  slug      String   @unique
+  kind      String   @db.VarChar(10)
+  title     String
+  html      String   @db.LongText
+  excerpt   String?  @db.Text
+  seoTitle  String?
+  seoDescription String? @db.Text
+  published Boolean  @default(false)
+  publishedAt DateTime?
+  updatedAt DateTime @updatedAt
+}
+
+model Redirect {
+  fromPath  String   @id @db.VarChar(191)
+  toPath    String   @db.Text
+  hits      Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model LegacyMap {
+  entity   String @db.VarChar(30)
+  legacyId String @db.VarChar(60)
+  newId    String
+
+  @@id([entity, legacyId])
+  @@index([newId])
+}

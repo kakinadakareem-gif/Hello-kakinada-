@@ -1,0 +1,203 @@
+import multer from 'multer'
+import sharp from 'sharp'
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import type { Prisma } from '../generated/client.ts'
+import type { ListingModule, ListingStatus } from '../generated/enums.ts'
+import { audit } from '../lib/audit.ts'
+import { db, json } from '../lib/db.ts'
+import { ApiError, bad, conflict, notFound } from '../lib/errors.ts'
+import { Page, paged, route, skip } from '../lib/http.ts'
+import { notify } from '../lib/notify.ts'
+import { hit } from '../lib/ratelimit.ts'
+import { setting } from '../lib/settings.ts'
+import { addDays, maskPhone, parsePhone, uniqueSlug } from '../lib/util.ts'
+import { storage } from '../providers/storage.ts'
+
+export type Benefits = { maxPhotos: number; whatsappButton: boolean; topOfCategory: boolean; businessHours: boolean; socialLinks: boolean; leadReport: boolean; prioritySupport: boolean; verificationIncluded: boolean }
+export const noBenefits: Benefits = { maxPhotos: 2, whatsappButton: true, topOfCategory: false, businessHours: false, socialLinks: false, leadReport: false, prioritySupport: false, verificationIncluded: false }
+export const JOB_TYPES = ['Permanent', 'Full-time', 'Part-time', 'Fresher', 'Internships'] as const
+export const WORK_MODES = ['On-Site', 'Remote', 'Hybrid'] as const
+export const PROPERTY_TYPES = ['House', 'Apartment', 'Lands', 'Commercial', 'Room', 'PG/Hostel', 'Other'] as const
+
+const activeSubs = () => { const now = new Date(); return { where: { status: 'ACTIVE' as const, startsAt: { lte: now }, endsAt: { gt: now } }, include: { plan: true } } }
+export const listingInclude = () => ({ category: { select: { id: true, name: true, slug: true, module: true } }, location: true, job: true, property: true, event: true, images: { orderBy: { sortOrder: 'asc' as const }, include: { media: true } }, subscriptions: activeSubs(), owner: { select: { id: true, name: true, slug: true, verifiedAt: true, createdAt: true } } })
+type Full = Prisma.ListingGetPayload<{ include: ReturnType<typeof listingInclude> }>
+export const plan = (l: Pick<Full, 'subscriptions'>) => { const s = [...l.subscriptions].sort((a, b) => b.plan.pricePaise - a.plan.pricePaise)[0]; return s ? { name: s.plan.name, endsAt: s.endsAt, benefits: { ...noBenefits, ...json(s.benefits, {}) } as Benefits } : null }
+export async function freeBenefits(): Promise<Benefits> { return { ...noBenefits, ...json((await db.subscriptionPlan.findUnique({ where: { key: 'free' } }))?.benefits, {}) } }
+
+export function view(l: Full, o: { owner?: boolean; phonePublic?: boolean; free: Benefits }) {
+  const p = plan(l), b = p?.benefits ?? o.free
+  return {
+    id: l.id, slug: l.slug, title: l.title, description: l.description, module: l.module, category: l.category, location: l.location && { id: l.location.id, name: l.location.name, slug: l.location.slug }, contactName: l.contactName, address: l.address, mapUrl: l.mapUrl, website: l.website,
+    hours: b.businessHours || o.owner ? json(l.hours, null) : null, social: b.socialLinks || o.owner ? json(l.social, null) : null, attributes: json<Record<string, unknown>>(l.attributes, {}), pricePaise: l.pricePaise == null ? null : Number(l.pricePaise),
+    job: l.job, property: l.property, event: l.event, images: l.images.map((i) => ({ id: i.mediaId, url: storage.url(i.media.key), thumb: storage.url(i.media.thumbKey ?? i.media.key), width: i.media.width, height: i.media.height })),
+    featured: !!l.featuredUntil && l.featuredUntil > new Date(), verified: !!l.verifiedAt, premium: !!p, rating: { average: l.ratingAvg, count: l.ratingCount }, owner: l.owner && { name: l.owner.name, slug: l.owner.slug, verified: !!l.owner.verifiedAt, memberSince: l.owner.createdAt },
+    phoneMasked: l.phone && maskPhone(l.phone), hasWhatsapp: !!(b.whatsappButton && (l.whatsapp ?? l.phone)), phone: o.owner || o.phonePublic ? l.phone : undefined, seoTitle: l.seoTitle, seoDescription: l.seoDescription, publishedAt: l.publishedAt, createdAt: l.createdAt, updatedAt: l.updatedAt, expiresAt: l.expiresAt,
+    ...(o.owner && { status: l.status, statusReason: l.statusReason, whatsapp: l.whatsapp, email: l.email, plan: p, benefits: b }),
+  }
+}
+export const publicWhere = (): Prisma.ListingWhereInput => ({ status: 'PUBLISHED', OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }] })
+
+async function descendants(table: 'location' | 'category', slug: string): Promise<string[]> {
+  const root = await (db[table] as any).findUnique({ where: { slug } }); if (!root) return ['none']
+  const ids = [root.id]; let level = ids
+  while (level.length) { level = (await (db[table] as any).findMany({ where: { parentId: { in: level } }, select: { id: true } })).map((x: any) => x.id); ids.push(...level) }
+  return ids
+}
+/* Without this, a % typed by a visitor would match everything. */
+const like = (v: string) => v.replace(/[%_\\]/g, '\\$&')
+const MODULES = ['BUSINESS', 'JOB', 'PROPERTY_SALE', 'PROPERTY_RENT', 'SERVICE', 'CLASSIFIED', 'EVENT', 'CANDIDATE'] as const
+const Search = Page.extend({ q: z.string().trim().max(100).optional(), category: z.string().optional(), location: z.string().optional(), module: z.enum(MODULES).optional(), jobType: z.string().optional(), workMode: z.string().optional(), propertyType: z.string().optional(), bedrooms: z.coerce.number().int().optional(), minPrice: z.coerce.number().optional(), maxPrice: z.coerce.number().optional(), featured: z.enum(['1']).optional(), owner: z.string().optional(), sort: z.enum(['recent', 'title', 'rating', 'price-asc', 'price-desc']).default('recent') })
+export async function search(q: z.infer<typeof Search>) {
+  const words = like(q.q ?? '').split(/\s+/).filter(Boolean).slice(0, 6)
+  const where: Prisma.ListingWhereInput = { AND: [publicWhere(), ...words.map((w) => ({ OR: [{ title: { contains: w } }, { description: { contains: w } }, { contactName: { contains: w } }, { category: { name: { contains: w } } }, { location: { name: { contains: w } } }, { job: { company: { contains: w } } }] }))],
+    ...(q.category && { categoryId: { in: await descendants('category', q.category) } }), ...(q.location && { locationId: { in: await descendants('location', q.location) } }), ...(q.module && { module: q.module }), ...(q.owner && { owner: { slug: q.owner } }), ...(q.featured && { featuredUntil: { gt: new Date() } }),
+    ...((q.jobType || q.workMode) && { job: { ...(q.jobType && { jobType: q.jobType }), ...(q.workMode && { workMode: q.workMode }) } }), ...((q.propertyType || q.bedrooms) && { property: { ...(q.propertyType && { propertyType: q.propertyType }), ...(q.bedrooms && { bedrooms: { gte: q.bedrooms } }) } }),
+    ...((q.minPrice != null || q.maxPrice != null) && { pricePaise: { ...(q.minPrice != null && { gte: BigInt(Math.round(q.minPrice * 100)) }), ...(q.maxPrice != null && { lte: BigInt(Math.round(q.maxPrice * 100)) }) } }) }
+  const orderBy: Prisma.ListingOrderByWithRelationInput[] = { recent: [{ featuredUntil: 'desc' as const }, { publishedAt: 'desc' as const }], title: [{ title: 'asc' as const }], rating: [{ ratingAvg: 'desc' as const }, { ratingCount: 'desc' as const }], 'price-asc': [{ pricePaise: 'asc' as const }], 'price-desc': [{ pricePaise: 'desc' as const }] }[q.sort]
+  const [items, total, free, cfg] = await Promise.all([db.listing.findMany({ where, orderBy: [...orderBy, { id: 'asc' }], ...skip(q), include: listingInclude() }), db.listing.count({ where }), freeBenefits(), setting('listing')])
+  return paged(items.map((l) => view(l, { free, phonePublic: cfg.phoneVisibility === 'PUBLIC' })), total, q)
+}
+route('get', '/listings', { summary: 'Search published listings', access: 'public', query: Search, handler: ({ query }) => search(query) })
+route('get', '/listings/suggest', { summary: 'Search suggestions', access: 'public', query: z.object({ q: z.string().trim().min(2).max(60) }), async handler({ query }) {
+  const [categories, listings, locations] = await Promise.all([db.category.findMany({ where: { active: true, name: { contains: like(query.q) } }, take: 4, select: { name: true, slug: true } }), db.listing.findMany({ where: { ...publicWhere(), title: { contains: like(query.q) } }, take: 5, select: { title: true, slug: true } }), db.location.findMany({ where: { active: true, name: { contains: like(query.q) } }, take: 3, select: { name: true, slug: true } })])
+  return { categories, listings, locations }
+} })
+route('get', '/listings/:slug', { summary: 'One published listing by slug', access: 'public', async handler({ params }) {
+  const l = await db.listing.findFirst({ where: { slug: params.slug, ...publicWhere() }, include: listingInclude() }); if (!l) throw notFound('Listing')
+  const [free, cfg, related, reviews] = await Promise.all([freeBenefits(), setting('listing'), db.listing.findMany({ where: { ...publicWhere(), categoryId: l.categoryId, id: { not: l.id } }, orderBy: [{ featuredUntil: 'desc' }, { publishedAt: 'desc' }], take: 4, include: listingInclude() }), db.review.findMany({ where: { listingId: l.id, status: 'APPROVED' }, orderBy: { createdAt: 'desc' }, take: 20, include: { user: { select: { name: true } } } })])
+  const o = { free, phonePublic: cfg.phoneVisibility === 'PUBLIC' }
+  return { ...view(l, o), related: related.map((r) => view(r, o)), reviews: reviews.map((r) => ({ id: r.id, rating: r.rating, body: r.body, name: r.user.name, createdAt: r.createdAt })) }
+} })
+route('get', '/vendors/:slug', { summary: 'Public profile of a listing owner', access: 'public', async handler({ params }) { const u = await db.user.findFirst({ where: { slug: params.slug, status: 'ACTIVE' } }); if (!u || !(await db.listing.count({ where: { ownerId: u.id, ...publicWhere() } }))) throw notFound('Profile'); return { name: u.name, slug: u.slug, bio: u.bio, verified: !!u.verifiedAt, memberSince: u.createdAt } } })
+
+const opt = (n: number) => z.string().trim().max(n).nullish().transform((v) => v || null)
+const url = z.union([z.literal(''), z.url({ protocol: /^https?$/, message: 'Enter a full link starting with https://' })]).nullish().transform((v) => v || null)
+const phone = z.string().nullish().transform((v, c) => { if (!v) return null; const p = parsePhone(v); if (!p) { c.addIssue({ code: 'custom', message: 'Enter a valid 10-digit phone number.' }); return z.NEVER } return p })
+const when = z.coerce.date().nullish().transform((v) => v ?? null)
+const num = (max: number) => z.number().int().min(0).max(max).nullish().transform((v) => v ?? null)
+export const ListingInput = z.object({
+  categoryId: z.string().min(1, 'Choose a category.'), title: z.string().trim().min(5, 'Use at least 5 characters.').max(150), description: z.string().trim().min(20, 'Describe it in at least 20 characters.').max(10_000), locationId: z.string().nullish().transform((v) => v || null),
+  contactName: opt(100), phone, whatsapp: phone, email: z.union([z.literal(''), z.email()]).nullish().transform((v) => v || null), address: opt(500), mapUrl: url, website: url, pricePaise: z.number().int().min(0).max(1e13).nullish().transform((v) => v ?? null),
+  hours: z.record(z.string(), z.string().max(60)).nullish(), social: z.record(z.string(), z.url({ protocol: /^https?$/ })).nullish(), attributes: z.record(z.string(), z.any()).optional(), imageIds: z.array(z.string()).max(30).default([]),
+  job: z.object({ company: opt(150), salaryMin: num(1e8), salaryMax: num(1e8), salaryPeriod: z.enum(['month', 'year', 'day', 'hour']).nullish(), jobType: z.enum(JOB_TYPES).nullish(), workMode: z.enum(WORK_MODES).nullish(), experience: opt(100), qualification: opt(200), vacancies: num(10000), applyMethod: opt(500), closingDate: when }).optional(),
+  property: z.object({ propertyType: z.enum(PROPERTY_TYPES).nullish(), areaSqft: num(1e8), bedrooms: num(100), bathrooms: num(100), furnishing: opt(30), postedBy: z.enum(['Owner', 'Agent']).nullish(), available: z.boolean().default(true), availableFrom: when }).optional(),
+  event: z.object({ startsAt: z.coerce.date(), endsAt: when, venue: opt(200) }).optional(),
+})
+type Input = z.infer<typeof ListingInput>
+const invalid = (fields: Record<string, string>) => new ApiError(422, 'VALIDATION', 'Please check the highlighted fields.', { fields })
+
+/* Turns checked input into columns, applying the rules of the chosen category. */
+async function prepare(b: Input, ownerId: string, listingId?: string) {
+  const cat = await db.category.findFirst({ where: { id: b.categoryId, active: true }, include: { fields: true } }); if (!cat) throw invalid({ categoryId: 'Choose a category from the list.' })
+  if (b.locationId && !(await db.location.findUnique({ where: { id: b.locationId } }))) throw invalid({ locationId: 'Choose a location from the list.' })
+  const f: Record<string, string> = {}, m = cat.module as ListingModule
+  if (!b.phone && !b.whatsapp && !b.email && !b.job?.applyMethod) f.phone = 'Add a phone number, WhatsApp number or email.'
+  if (m === 'JOB') { const j = b.job; if (!j?.company) f['job.company'] = 'Enter the company or employer.'; if (j?.salaryMin && j.salaryMax && j.salaryMin > j.salaryMax) f['job.salaryMax'] = 'The highest salary is lower than the lowest.'; if (j?.closingDate && j.closingDate < new Date(Date.now() - 86400_000)) f['job.closingDate'] = 'The closing date has passed.' }
+  if (m === 'PROPERTY_SALE' || m === 'PROPERTY_RENT') { if (b.pricePaise == null) f.pricePaise = m === 'PROPERTY_RENT' ? 'Enter the monthly rent.' : 'Enter the price.'; if (!b.property?.propertyType) f['property.propertyType'] = 'Choose the property type.' }
+  if (m === 'EVENT' && !b.event) f['event.startsAt'] = 'Enter when the event starts.'
+  if (b.event?.endsAt && b.event.endsAt < b.event.startsAt) f['event.endsAt'] = 'The event ends before it starts.'
+  const attributes: Record<string, unknown> = {}
+  for (const x of cat.fields) {
+    const v = b.attributes?.[x.key], empty = v == null || v === ''
+    if (empty) { if (x.required) f[`attributes.${x.key}`] = `${x.label} is required.`; continue }
+    if (x.type === 'number' ? typeof v !== 'number' : x.type === 'boolean' ? typeof v !== 'boolean' : typeof v !== 'string' || v.length > 500 || (x.type === 'select' && !json<string[]>(x.options, []).includes(v))) f[`attributes.${x.key}`] = `Check ${x.label}.`
+    else attributes[x.key] = v
+  }
+  const imageIds = [...new Set(b.imageIds)]
+  const media = await db.media.findMany({ where: { id: { in: imageIds } }, include: { listingImage: true } })
+  if (media.length !== imageIds.length || media.some((x) => (x.listingImage ? x.listingImage.listingId !== listingId : x.ownerId !== ownerId))) f.imageIds = 'One of the photos could not be used. Please upload it again.'
+  if (Object.keys(f).length) throw invalid(f)
+  const { job, property, event, imageIds: _, attributes: __, hours, social, ...cols } = b
+  return { m, imageIds, cols: { ...cols, module: m, attributes: attributes as any, hours: (hours ?? undefined) as any, social: (social ?? undefined) as any }, job: m === 'JOB' ? job : undefined, property: m.startsWith('PROPERTY') ? property : undefined, event: m === 'EVENT' ? event : undefined }
+}
+async function photoLimit(listingId?: string) { const free = await freeBenefits(); if (!listingId) return free.maxPhotos; const l = await db.listing.findUniqueOrThrow({ where: { id: listingId }, include: { subscriptions: activeSubs() } }); return (plan(l as any)?.benefits ?? free).maxPhotos }
+const checkPhotos = (n: number, max: number) => { if (n > max) throw invalid({ imageIds: `This plan allows ${max} photos. Remove ${n - max}, or upgrade the listing.` }) }
+
+export async function setStatus(tx: any, l: { id: string; status: ListingStatus }, to: ListingStatus, actorId: string | null, reason?: string | null, extra: object = {}) {
+  const n = await tx.listing.updateMany({ where: { id: l.id, status: l.status }, data: { status: to, statusReason: reason ?? null, ...extra } })
+  if (!n.count) throw conflict('CHANGED', 'Someone else changed this listing. Reload and try again.')
+  await tx.listingStatusHistory.create({ data: { listingId: l.id, from: l.status, to, reason, actorId } })
+}
+const mine = async (id: string, userId: string) => { const l = await db.listing.findFirst({ where: { id, ownerId: userId }, include: listingInclude() }); if (!l) throw notFound('Listing'); return l }
+
+route('get', '/me/listings', { summary: 'My listings, in every status', access: 'user', query: Page, async handler({ query, user }) { const where = { ownerId: user.id }; const [i, t, free] = await Promise.all([db.listing.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(query), include: { ...listingInclude(), _count: { select: { leads: true, visitors: true } } } }), db.listing.count({ where }), freeBenefits()]); return paged(i.map((l) => ({ ...view(l, { owner: true, free }), stats: { visitors: l._count.visitors, leads: l._count.leads } })), t, query) } })
+route('get', '/me/listings/:id', { summary: 'One of my listings, with its history', access: 'user', async handler({ params, user }) { const l = await mine(params.id, user.id); return { ...view(l, { owner: true, free: await freeBenefits() }), locationId: l.locationId, categoryId: l.categoryId, history: await db.listingStatusHistory.findMany({ where: { listingId: l.id }, orderBy: { createdAt: 'desc' }, select: { from: true, to: true, reason: true, createdAt: true } }) } } })
+route('post', '/me/listings', { summary: 'Submit a listing for approval', access: 'user', status: 201, body: ListingInput, async handler({ body, user }) {
+  await hit(`listing:${user.id}`, 30, 3600)
+  const cfg = await setting('listing'); if ((await db.listing.count({ where: { ownerId: user.id, status: 'PENDING' } })) >= cfg.maxPending) throw conflict('TOO_MANY_PENDING', 'You have too many listings waiting for approval.')
+  const p = await prepare(body, user.id); checkPhotos(p.imageIds.length, await photoLimit())
+  const slug = await uniqueSlug(body.title, (s) => db.listing.findUnique({ where: { slug: s } }))
+  const l = await db.$transaction(async (tx) => { const l = await tx.listing.create({ data: { ...p.cols, slug, ownerId: user.id, status: 'PENDING', job: p.job && { create: p.job }, property: p.property && { create: p.property }, event: p.event && { create: p.event }, images: { create: p.imageIds.map((mediaId, sortOrder) => ({ mediaId, sortOrder })) } } }); await tx.listingStatusHistory.create({ data: { listingId: l.id, to: 'PENDING', actorId: user.id } }); return l })
+  return { id: l.id, slug: l.slug, status: l.status }
+} })
+async function saveEdit(id: string, body: Input, ownerId: string) {
+  const p = await prepare(body, ownerId, id); checkPhotos(p.imageIds.length, await photoLimit(id))
+  await db.$transaction(async (tx) => {
+    await tx.jobDetails.deleteMany({ where: { listingId: id } }); await tx.propertyDetails.deleteMany({ where: { listingId: id } }); await tx.eventDetails.deleteMany({ where: { listingId: id } }); await tx.listingImage.deleteMany({ where: { listingId: id } })
+    await tx.listing.update({ where: { id }, data: { ...p.cols, job: p.job && { create: p.job }, property: p.property && { create: p.property }, event: p.event && { create: p.event }, images: { create: p.imageIds.map((mediaId, sortOrder) => ({ mediaId, sortOrder })) } } })
+  })
+}
+route('put', '/me/listings/:id', { summary: 'Edit my listing; it goes back for approval', access: 'user', body: ListingInput, async handler({ params, body, user }) {
+  const l = await mine(params.id, user.id); if (['SUSPENDED', 'ARCHIVED'].includes(l.status)) throw conflict('LOCKED', 'This listing cannot be edited in its current state.')
+  await saveEdit(l.id, body, user.id); if (l.status !== 'PENDING') await db.$transaction((tx) => setStatus(tx, l, 'PENDING', user.id, 'Edited by owner'))
+  return { id: l.id, status: 'PENDING' }
+} })
+route('patch', '/me/listings/:id/quick', { summary: 'Change price or availability without a new review', access: 'user', body: z.object({ pricePaise: z.number().int().min(0).max(1e13).optional(), available: z.boolean().optional() }), async handler({ params, body, user }) { const l = await mine(params.id, user.id); if (body.pricePaise != null) await db.listing.update({ where: { id: l.id }, data: { pricePaise: body.pricePaise } }); if (body.available != null && l.property) await db.propertyDetails.update({ where: { listingId: l.id }, data: { available: body.available } }) } })
+route('post', '/me/listings/:id/archive', { summary: 'Take my listing down', access: 'user', async handler({ params, user }) { const l = await mine(params.id, user.id); if (l.status === 'SUSPENDED') throw conflict('LOCKED', 'This listing is suspended.'); if (l.status !== 'ARCHIVED') await db.$transaction((tx) => setStatus(tx, l, 'ARCHIVED', user.id, 'Archived by owner')) } })
+route('post', '/me/listings/:id/renew', { summary: 'Send an expired or archived listing for approval again', access: 'user', async handler({ params, user }) { const l = await mine(params.id, user.id); if (!['EXPIRED', 'ARCHIVED'].includes(l.status)) throw conflict('NOT_EXPIRED', 'Only expired or archived listings can be renewed.'); await db.$transaction((tx) => setStatus(tx, l, 'PENDING', user.id, 'Renewed by owner')) } })
+
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1 } })
+export const single = (req: any, res: any, next: any) => upload.single('file')(req, res, (e: any) => next(e ? bad('UPLOAD', e.code === 'LIMIT_FILE_SIZE' ? 'The file is larger than 10 MB.' : 'The upload failed.') : undefined))
+/* Every photo is decoded and written again: this proves it is an image and drops hidden data such as GPS position. */
+export async function storeImage(buf: Buffer, ownerId: string | null) {
+  let img; try { img = sharp(buf, { limitInputPixels: 50_000_000, failOn: 'error' }); const m = await img.metadata(); if (!['jpeg', 'png', 'webp', 'heif', 'gif'].includes(m.format ?? '')) throw 0 } catch { throw bad('NOT_IMAGE', 'Upload a JPG, PNG or WebP photo.') }
+  let full, thumb; try { full = await img.clone().rotate().resize(1600, 1600, { fit: 'inside', withoutEnlargement: true }).webp({ quality: 82 }).toBuffer({ resolveWithObject: true }); thumb = await img.clone().rotate().resize(480, 360, { fit: 'cover' }).webp({ quality: 75 }).toBuffer() } catch { throw bad('NOT_IMAGE', 'This photo is damaged. Please try another.') }
+  const base = `${new Date().toISOString().slice(0, 7)}/${randomUUID()}`, key = `${base}.webp`, thumbKey = `${base}-t.webp`
+  await storage.put(key, full.data, 'image/webp'); await storage.put(thumbKey, thumb, 'image/webp')
+  return db.media.create({ data: { ownerId, key, thumbKey, mime: 'image/webp', bytes: full.data.length, width: full.info.width, height: full.info.height } })
+}
+route('post', '/media', { tag: 'listings', summary: 'Upload one photo', access: 'user', status: 201, multipart: true, before: [single], async handler({ req, user }) { await hit(`upload:${user.id}`, 100, 3600); if (!req.file) throw bad('NO_FILE', 'Choose a photo.'); const m = await storeImage(req.file.buffer, user.id); return { id: m.id, key: m.key, url: storage.url(m.key), thumb: storage.url(m.thumbKey!) } } })
+
+route('get', '/me/favourites', { summary: 'My saved listings', access: 'user', async handler({ user }) { const free = await freeBenefits(); return (await db.favourite.findMany({ where: { userId: user.id, listing: publicWhere() }, orderBy: { createdAt: 'desc' }, include: { listing: { include: listingInclude() } } })).map((f) => view(f.listing, { free })) } })
+route('put', '/me/favourites/:id', { summary: 'Save a listing', access: 'user', async handler({ params, user }) { if (!(await db.listing.findFirst({ where: { id: params.id, ...publicWhere() } }))) throw notFound('Listing'); await db.favourite.createMany({ data: [{ userId: user.id, listingId: params.id }], skipDuplicates: true }) } })
+route('delete', '/me/favourites/:id', { summary: 'Remove a saved listing', access: 'user', async handler({ params, user }) { await db.favourite.deleteMany({ where: { userId: user.id, listingId: params.id } }) } })
+route('post', '/listings/:id/reviews', { summary: 'Write a review; it is checked before it shows', access: 'user', status: 201, body: z.object({ rating: z.number().int().min(1).max(5), body: opt(2000) }), async handler({ params, body, user }) {
+  const l = await db.listing.findFirst({ where: { id: params.id, ...publicWhere() } }); if (!l) throw notFound('Listing'); if (l.ownerId === user.id) throw bad('OWN_LISTING', 'You cannot review your own listing.')
+  await db.review.upsert({ where: { listingId_userId: { listingId: l.id, userId: user.id } }, create: { ...body, listingId: l.id, userId: user.id }, update: { ...body, status: 'PENDING' } }); await refreshRating(l.id); return { status: 'PENDING' }
+} })
+export async function refreshRating(listingId: string) { const a = await db.review.aggregate({ where: { listingId, status: 'APPROVED' }, _avg: { rating: true }, _count: true }); await db.listing.update({ where: { id: listingId }, data: { ratingAvg: a._avg.rating ?? 0, ratingCount: a._count } }) }
+route('post', '/listings/:id/report', { summary: 'Report a listing to staff', access: 'public', status: 201, body: z.object({ reason: z.enum(['Fraud or scam', 'Wrong information', 'Already sold, rented or filled', 'Offensive', 'Duplicate', 'Other']), details: opt(1000) }), async handler({ req, params, body }) { await hit(`report:${req.ip}`, 10, 3600); if (!(await db.listing.findUnique({ where: { id: params.id } }))) throw notFound('Listing'); await db.listingReport.create({ data: { ...body, listingId: params.id, userId: req.auth?.user.id } }); return { ok: true } } })
+
+// ───────────── Admin moderation ─────────────
+const STATUSES = ['DRAFT', 'PENDING', 'CHANGES_REQUESTED', 'PUBLISHED', 'REJECTED', 'SUSPENDED', 'EXPIRED', 'ARCHIVED'] as const
+route('get', '/admin/listings', { tag: 'admin listings', summary: 'All listings', access: 'listings.read', query: Page.extend({ status: z.enum(STATUSES).optional(), module: z.enum(MODULES).optional(), q: z.string().optional() }), async handler({ query: q }) { const where: Prisma.ListingWhereInput = { ...(q.status && { status: q.status }), ...(q.module && { module: q.module }), ...(q.q && { OR: [{ title: { contains: q.q } }, { phone: { contains: q.q } }, { owner: { name: { contains: q.q } } }] }) }; const [i, t, free] = await Promise.all([db.listing.findMany({ where, orderBy: { createdAt: q.status === 'PENDING' ? 'asc' : 'desc' }, ...skip(q), include: listingInclude() }), db.listing.count({ where }), freeBenefits()]); return paged(i.map((l) => view(l, { owner: true, free })), t, q) } })
+route('get', '/admin/listings/:id', { tag: 'admin listings', summary: 'One listing with history, payments and reports', access: 'listings.read', async handler({ params }) { const l = await db.listing.findUnique({ where: { id: params.id }, include: { ...listingInclude(), history: { orderBy: { createdAt: 'desc' } }, reports: { orderBy: { createdAt: 'desc' } } } }); if (!l) throw notFound('Listing'); const paid = await db.payment.findMany({ where: { subscription: { listingId: l.id } }, select: { status: true, amountPaise: true, paidAt: true, subscription: { select: { plan: { select: { name: true } } } } } }); return { ...view(l, { owner: true, free: await freeBenefits() }), locationId: l.locationId, categoryId: l.categoryId, ownerId: l.ownerId, history: l.history, reports: l.reports, payments: paid } } })
+const FROM: Record<string, ListingStatus[]> = { approve: ['PENDING', 'CHANGES_REQUESTED', 'REJECTED', 'SUSPENDED', 'EXPIRED', 'ARCHIVED'], reject: ['PENDING', 'CHANGES_REQUESTED', 'PUBLISHED'], 'request-changes': ['PENDING', 'PUBLISHED'], suspend: ['PUBLISHED', 'PENDING', 'EXPIRED'], archive: ['PENDING', 'CHANGES_REQUESTED', 'PUBLISHED', 'REJECTED', 'SUSPENDED', 'EXPIRED'] }
+const TO: Record<string, ListingStatus> = { approve: 'PUBLISHED', reject: 'REJECTED', 'request-changes': 'CHANGES_REQUESTED', suspend: 'SUSPENDED', archive: 'ARCHIVED' }
+route('post', '/admin/listings/:id/status', { tag: 'admin listings', summary: 'Approve, reject, request changes, suspend or archive', access: 'listings.moderate', body: z.object({ action: z.enum(['approve', 'reject', 'request-changes', 'suspend', 'archive']), reason: opt(1000) }), async handler({ req, params, body, user }) {
+  const l = await db.listing.findUnique({ where: { id: params.id }, include: { job: true, event: true } }); if (!l) throw notFound('Listing')
+  if (!FROM[body.action].includes(l.status)) throw conflict('BAD_TRANSITION', `A ${l.status.toLowerCase().replace('_', ' ')} listing cannot be changed this way.`)
+  if (['reject', 'request-changes', 'suspend'].includes(body.action) && !body.reason) throw invalid({ reason: 'Tell the owner why.' })
+  const extra: any = {}
+  if (body.action === 'approve') {
+    const days = (await setting('listing')).expiryDays[l.module], now = new Date()
+    /* A job never outlives its closing date, nor an event its end. */
+    const end = l.job?.closingDate ? addDays(l.job.closingDate, 1) : l.event ? (l.event.endsAt ?? addDays(l.event.startsAt, 1)) : null
+    if (end && end < now) throw conflict('DATE_PASSED', 'The closing or event date has passed. Ask the owner to update it.')
+    const e = days > 0 ? addDays(now, days) : null
+    extra.publishedAt = l.publishedAt && l.status !== 'EXPIRED' ? l.publishedAt : now; extra.expiresAt = end && (!e || end < e) ? end : e
+  }
+  await db.$transaction(async (tx) => {
+    await setStatus(tx, l, TO[body.action], user.id, body.reason, extra); await audit(req, `listing.${body.action}`, 'Listing', l.id, { reason: body.reason }, tx)
+    const t: Record<string, string> = { approve: 'Your listing is live', reject: 'Your listing was not approved', 'request-changes': 'Your listing needs a change', suspend: 'Your listing was suspended', archive: 'Your listing was archived' }
+    await notify({ userId: l.ownerId, type: 'LISTING', title: t[body.action], body: `“${l.title}”${body.reason ? `: ${body.reason}` : '.'}`, link: body.action === 'approve' ? `/listing/${l.slug}/` : `/dashboard/listings/` }, tx)
+  })
+} })
+route('post', '/admin/listings/:id/flags', { tag: 'admin listings', summary: 'Feature or verify a listing', access: 'listings.moderate', body: z.object({ featuredDays: z.number().int().min(0).max(365).optional(), verified: z.boolean().optional() }), async handler({ req, params, body, user }) { await db.listing.update({ where: { id: params.id }, data: { ...(body.featuredDays != null && { featuredUntil: body.featuredDays ? addDays(new Date(), body.featuredDays) : null }), ...(body.verified != null && { verifiedAt: body.verified ? new Date() : null, verifiedById: body.verified ? user.id : null }) } }); await audit(req, 'listing.flags', 'Listing', params.id, body) } })
+route('put', '/admin/listings/:id', { tag: 'admin listings', summary: 'Edit any listing', access: 'listings.moderate', body: ListingInput, async handler({ req, params, body }) { const l = await db.listing.findUnique({ where: { id: params.id } }); if (!l) throw notFound('Listing'); await saveEdit(l.id, body, l.ownerId); await audit(req, 'listing.edit', 'Listing', l.id) } })
+route('get', '/admin/reviews', { tag: 'admin listings', summary: 'Reviews to check', access: 'listings.read', query: Page.extend({ status: z.enum(['PENDING', 'APPROVED', 'REJECTED']).default('PENDING') }), async handler({ query: q }) { const where = { status: q.status }; const [i, t] = await Promise.all([db.review.findMany({ where, orderBy: { createdAt: 'asc' }, ...skip(q), include: { user: { select: { name: true } }, listing: { select: { title: true, slug: true } } } }), db.review.count({ where })]); return paged(i, t, q) } })
+route('post', '/admin/reviews/:id', { tag: 'admin listings', summary: 'Approve or reject a review', access: 'listings.moderate', body: z.object({ status: z.enum(['APPROVED', 'REJECTED']) }), async handler({ req, params, body }) { const r = await db.review.update({ where: { id: params.id }, data: body }); await refreshRating(r.listingId); await audit(req, 'review.' + body.status.toLowerCase(), 'Review', r.id) } })
+route('get', '/admin/reports', { tag: 'admin listings', summary: 'Listing reports', access: 'listings.read', query: Page.extend({ open: z.enum(['1', '0']).default('1') }), async handler({ query: q }) { const where = q.open === '1' ? { resolvedAt: null } : { resolvedAt: { not: null } }; const [i, t] = await Promise.all([db.listingReport.findMany({ where, orderBy: { createdAt: 'desc' }, ...skip(q), include: { listing: { select: { id: true, title: true, slug: true, status: true } } } }), db.listingReport.count({ where })]); return paged(i, t, q) } })
+route('post', '/admin/reports/:id/resolve', { tag: 'admin listings', summary: 'Close a report', access: 'listings.moderate', async handler({ req, params, user }) { await db.listingReport.update({ where: { id: params.id }, data: { resolvedAt: new Date(), resolvedById: user.id } }); await audit(req, 'report.resolve', 'ListingReport', params.id) } })
