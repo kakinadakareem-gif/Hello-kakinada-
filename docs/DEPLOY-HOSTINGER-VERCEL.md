@@ -35,13 +35,13 @@ The code is in `kakinadakareem-gif/Hello-kakinada-`, branch `main`. Each folder 
 
 | Folder | What it is | Where it runs |
 | --- | --- | --- |
-| `apps/web` | Public website and user dashboards | Hostinger |
-| `apps/api` | Backend, with the database schema in `prisma/migrations` | Hostinger |
-| `apps/admin` | Admin panel | Vercel |
-| `apps/mobile` | React Native app | Built by Expo, installed from the stores |
+| `frontend` | Public website and user dashboards | Hostinger |
+| `backend` | Backend, with the database schema in `prisma/migrations` | Hostinger |
+| `admin` | Admin panel | Vercel |
+| `app` | React Native app | Built by Expo, installed from the stores |
 
 1. Make the repository private: GitHub → Settings → General → Danger Zone → Change repository visibility.
-2. Keep one `package-lock.json` at the top level. Do not split the folders into separate repositories.
+2. Each folder is a complete project with its own `package.json` and `package-lock.json`. Nothing is shared between them, and there is no `package.json` at the top level.
 3. Never commit a `.env` file. Git already ignores them; only the `.env.example` samples are stored.
 
 ## Step 2: MySQL database
@@ -58,7 +58,7 @@ mysql://u179478815_hk2:YOUR_PASSWORD@127.0.0.1:3306/u179478815_hk2
 
 - The host must be `127.0.0.1`, as [Hostinger advises for Node.js](https://docs.hostinger.com/websites/databases). The `srv1951.hstgr.io` address is only for connections from outside.
 - Use a new database, not `u179478815_hellokakinada` or any WordPress one. The API refuses to start on a database that holds another application’s tables, and changes nothing in it.
-- You do not import a schema file in phpMyAdmin. When the API starts, it applies any new files in `apps/api/prisma/migrations` and records them.
+- You do not import a schema file in phpMyAdmin. When the API starts, it applies any new files in `backend/prisma/migrations` and records them.
 - A schema change that deletes data stops and waits for you to approve it.
 
 ## Step 3: API on Hostinger
@@ -71,11 +71,11 @@ mysql://u179478815_hk2:YOUR_PASSWORD@127.0.0.1:3306/u179478815_hk2
 | --- | --- |
 | Application type | Express |
 | Node.js version | 22 |
-| Root directory | `/` (the top level, not `apps/api`) |
+| Root directory | `backend` |
 | Package manager | npm |
-| Build script | `build:api` |
+| Build script | `build` |
 | Output directory | leave empty |
-| Entry file | `apps/api/server.js` |
+| Entry file | `server.js` |
 
 4. Add the environment variables below, then press Deploy.
 
@@ -97,7 +97,7 @@ mysql://u179478815_hk2:YOUR_PASSWORD@127.0.0.1:3306/u179478815_hk2
 | `SEED_ON_START` | `1`, first start only |
 | `ADMIN_MOBILE`, `ADMIN_PASSWORD` | Your number and a password of 12 or more characters, first start only |
 
-Make each secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Do not set `PORT`; Hostinger provides it. The full list is in `apps/api/.env.example`.
+Make each secret with `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`. Do not set `PORT`; Hostinger provides it. The full list is in `backend/.env.example`.
 
 5. Open `https://api.hellokakinada.in/health`. It must show `{"ok":true}`, which proves the API reaches MySQL.
 6. In phpMyAdmin, check that the new database now has its tables.
@@ -118,13 +118,13 @@ Add a second Node.js Web App from the same repository, with the domain `new.hell
 | --- | --- |
 | Application type | Express |
 | Node.js version | 22 |
-| Root directory | `/` |
+| Root directory | `frontend` |
 | Package manager | npm |
-| Build script | `build:web` |
+| Build script | `build` |
 | Output directory | leave empty |
-| Entry file | `apps/web/server.js` |
+| Entry file | `server.js` |
 
-Express is deliberate, although the website is made with Next.js. It makes Hostinger install the whole repository and start our own entry file.
+Express is deliberate, although the website is made with Next.js. It makes Hostinger start our own entry file.
 
 | Variable | Value |
 | --- | --- |
@@ -132,14 +132,14 @@ Express is deliberate, although the website is made with Next.js. It makes Hosti
 | `API_INTERNAL_URL` | `https://api.hellokakinada.in` |
 | `NEXT_PUBLIC_SITE_URL` | `https://new.hellokakinada.in` |
 
-The Google, Analytics, Clarity, AdSense and OneSignal ids are optional and listed in `apps/web/.env.example`. Names starting with `NEXT_PUBLIC_` are fixed while building, so redeploy after changing one.
+The Google, Analytics, Clarity, AdSense and OneSignal ids are optional and listed in `frontend/.env.example`. Names starting with `NEXT_PUBLIC_` are fixed while building, so redeploy after changing one.
 
 Check that the home page opens, then register with your own mobile number. The trial address tells Google not to index it, so it cannot compete with the live site.
 
 ## Step 5: Admin panel on Vercel
 
 1. In Vercel, choose Create New → Project and import the same GitHub repository.
-2. Next to Root Directory, press Edit and choose `apps/admin`. Vercel should detect Next.js. Leave the build settings as they are.
+2. Next to Root Directory, press Edit and choose `admin`. Vercel should detect Next.js. Leave the build settings as they are.
 3. Add two environment variables and deploy:
 
 | Variable | Value |
@@ -160,13 +160,13 @@ The app talks to the same API as the website, so both show the same accounts and
 
 - The API address is `EXPO_PUBLIC_API_URL`. Requests go to that address plus `/v1`.
 - After sign-in, the API gives the app a token. The phone keeps it in secure storage and sends it with each request.
-- `apps/mobile/eas.json` already sets the addresses. The `preview` build uses the trial website and `production` uses `hellokakinada.in`.
+- `app/eas.json` already sets the addresses. The `preview` build uses the trial website and `production` uses `hellokakinada.in`.
 
 1. Decide the Android package name. If Hello Kakinada is already on the Play Store, use that app’s name and signing key. It can never be changed later.
 2. Prepare Expo once:
 
 ```
-cd apps/mobile
+cd app
 npm ci
 npx eas-cli login
 npx eas-cli init
@@ -188,7 +188,7 @@ npx eas-cli submit --platform android
 npx eas-cli submit --platform ios
 ```
 
-To try the app against your own computer, set `EXPO_PUBLIC_API_URL` in `apps/mobile/.env` to the computer’s network address, such as `http://192.168.1.10:4000`. On a phone, `localhost` means the phone itself.
+To try the app against your own computer, set `EXPO_PUBLIC_API_URL` in `app/.env` to the computer’s network address, such as `http://192.168.1.10:4000`. On a phone, `localhost` means the phone itself.
 
 ## Step 7: Push changes to every environment
 
@@ -199,7 +199,7 @@ The first time on a computer, install Git and Node.js 22, then get the code:
 ```
 git clone https://github.com/kakinadakareem-gif/Hello-kakinada-.git
 cd Hello-kakinada-
-npm ci
+
 ```
 
 For each change after that:
@@ -226,19 +226,19 @@ git push -u origin fix-listing-page
 
 | What you changed | What happens after merging | What you do |
 | --- | --- | --- |
-| `apps/api` | Hostinger rebuilds and restarts the API | Check `/health` |
-| `apps/api/prisma/migrations` | The API applies the new files as it starts | Export the database in phpMyAdmin before merging |
-| `apps/web` | Hostinger rebuilds the website | Look at the page |
-| `apps/admin` | Vercel rebuilds the admin panel and skips it when nothing there changed | Sign in |
-| `apps/mobile` | Nothing on phones | Make and submit a new build |
+| `backend` | Hostinger rebuilds and restarts the API | Check `/health` |
+| `backend/prisma/migrations` | The API applies the new files as it starts | Export the database in phpMyAdmin before merging |
+| `frontend` | Hostinger rebuilds the website | Look at the page |
+| `admin` | Vercel rebuilds the admin panel | Sign in |
+| `app` | Nothing on phones | Make and submit a new build |
 | A key or address | Nothing; it is not in GitHub | Change it in Hostinger, Vercel or Expo, then redeploy |
 
-Both Hostinger sites rebuild on every merge, even when only one changed.
+Both Hostinger sites and Vercel rebuild on every merge, even when only one folder changed.
 
 ### Changing the database
 
-1. Edit `apps/api/prisma/schema.prisma`.
-2. On your computer, run `npx prisma migrate dev --name add-shop-timings` inside `apps/api`. Use a local database, never the live one.
+1. Edit `backend/prisma/schema.prisma`.
+2. On your computer, run `npx prisma migrate dev --name add-shop-timings` inside `backend`. Use a local database, never the live one.
 3. Commit the new folder in `prisma/migrations` with the code.
 
 Never edit a migration that has already been merged, and never change live tables by hand in phpMyAdmin.
@@ -256,8 +256,8 @@ To undo safely, press Revert on the merged pull request in GitHub and merge the 
 | Runtime log says “Refusing to start in production” | A key is missing or still a test value | The next lines name each one |
 | “already holds … tables of something else” | `DATABASE_URL` points at another application’s database | Use the new, empty database |
 | `/health` shows `{"ok":false}` | Wrong password, name or host | Use `127.0.0.1` and a password of letters and numbers |
-| “Entry file not found” | Root directory is `apps/api` or `apps/web` | Set it to `/` |
-| Next.js “Turbopack” build error | Build script is not `build:web` | `build:web` uses webpack, as [Hostinger requires for this version](https://www.hostinger.com/support/how-to-fix-next-js-16-turbopack-build-errors-on-hostinger/) |
+| “Entry file not found” | Root directory is empty | Set it to `backend` or `frontend` |
+| Next.js “Turbopack” build error | The build script was changed | `build` in `frontend` uses webpack, as [Hostinger requires for this version](https://www.hostinger.com/support/how-to-fix-next-js-16-turbopack-build-errors-on-hostinger/) |
 | Website or admin loads, but sign-in fails | `WEB_URL` or `ADMIN_URL` does not match the address in the browser | Correct it on the API and restart |
 | Website still uses an old address | A `NEXT_PUBLIC_` value changed without a rebuild | Redeploy |
 | No notifications or enquiry copies | Cron job missing or wrong secret | Compare it with `CRON_SECRET` |

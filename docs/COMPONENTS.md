@@ -1,6 +1,6 @@
 # Component registry
 
-Made by `node docs/make-registry.mjs`. Edit the notes there, not here. State is local to each component unless it says otherwise; business rules live in `apps/api`.
+Made by `node docs/make-registry.mjs`. Edit the notes there, not here. State is local to each component unless it says otherwise; business rules live in `backend`.
 
 ## Website
 

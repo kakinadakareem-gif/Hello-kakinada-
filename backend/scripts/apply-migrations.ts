@@ -1,5 +1,5 @@
 /* Applies prisma/migrations in order and records them in Prisma's own table, so `prisma migrate` and this script can be mixed.
-   Runs when the API starts, and by hand with: npm run migrate:sql -w apps/api. A database lock lets only one process work at a time. */
+   Runs when the API starts, and by hand with: npm run migrate:sql. A database lock lets only one process work at a time. */
 import { readdirSync, readFileSync, existsSync } from 'node:fs'
 import { createHash, randomUUID } from 'node:crypto'
 import { dirname, join } from 'node:path'

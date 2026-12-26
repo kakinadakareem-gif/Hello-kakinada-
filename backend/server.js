@@ -1,4 +1,4 @@
-/* The file a hosting panel starts (Hostinger: entry file apps/api/server.js). It runs the TypeScript code directly, applies new database migrations first, and then opens the port the host gives it. */
+/* The file a hosting panel starts (Hostinger: entry file server.js). It runs the TypeScript code directly, applies new database migrations first, and then opens the port the host gives it. */
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { register } from 'tsx/esm/api'

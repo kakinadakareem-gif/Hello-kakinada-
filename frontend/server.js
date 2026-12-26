@@ -1,4 +1,4 @@
-/* The file a hosting panel starts (Hostinger: entry file apps/web/server.js). Build first with: npm run build:web */
+/* The file a hosting panel starts (Hostinger: entry file server.js). Build first with: npm run build */
 const http = require('node:http')
 process.chdir(__dirname)
 process.env.NODE_ENV = 'production'

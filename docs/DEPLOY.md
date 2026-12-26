@@ -30,26 +30,26 @@ sudo apt update && sudo apt install -y mariadb-server nginx certbot python3-cert
 curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash - && sudo apt install -y nodejs && sudo npm i -g pm2
 sudo mysql -e "CREATE DATABASE hellokakinada CHARACTER SET utf8mb4; CREATE USER 'hk'@'127.0.0.1' IDENTIFIED BY 'a-long-random-password'; GRANT ALL ON hellokakinada.* TO 'hk'@'127.0.0.1'"
 sudo mkdir -p /srv/hk && sudo chown $USER /srv/hk && cd /srv/hk && unzip hellokakinada-2.0.zip && cd hellokakinada
-npm ci
+for p in backend frontend admin; do npm ci --prefix $p; done
 ```
 
 Copy each `.env.example` and fill it in:
 
-- `apps/api/.env`: `NODE_ENV=production`, `TRUST_PROXY=1`, https addresses, a new `APP_SECRET` (`openssl rand -hex 32`), and real providers. For a service you do not have yet, set `PAYMENT_PROVIDER=off` or `WHATSAPP_PROVIDER=off`. SMS cannot be off.
-- `apps/web/.env.local` and `apps/admin/.env.local`: `NEXT_PUBLIC_…` values are fixed when you build, so build again after changing them.
+- `backend/.env`: `NODE_ENV=production`, `TRUST_PROXY=1`, https addresses, a new `APP_SECRET` (`openssl rand -hex 32`), and real providers. For a service you do not have yet, set `PAYMENT_PROVIDER=off` or `WHATSAPP_PROVIDER=off`. SMS cannot be off.
+- `frontend/.env.local` and `admin/.env.local`: `NEXT_PUBLIC_…` values are fixed when you build, so build again after changing them.
 
 The API refuses to start with a stand-in provider, a missing key or an http address, and says which one.
 
 ```bash
-npm run generate -w apps/api && npm run migrate -w apps/api
-ADMIN_MOBILE=your-mobile ADMIN_PASSWORD=a-long-password npm run seed -w apps/api    # also gives the Owner role any new permissions
-npm run build -w apps/web && npm run build -w apps/admin
+npm run generate --prefix backend && npm run migrate --prefix backend
+ADMIN_MOBILE=your-mobile ADMIN_PASSWORD=a-long-password npm run seed --prefix backend    # also gives the Owner role any new permissions
+npm run build --prefix frontend && npm run build --prefix admin
 pm2 start deploy/ecosystem.config.cjs && pm2 save && pm2 startup
 sudo cp deploy/hk-proxy.conf /etc/nginx/ && sudo cp deploy/nginx.conf /etc/nginx/sites-enabled/hellokakinada
 sudo nginx -t && sudo systemctl reload nginx && sudo certbot --nginx -d admin.hellokakinada.in -d api.hellokakinada.in
 ```
 
-If Prisma's own engine cannot be downloaded on a machine, `npm run migrate:sql -w apps/api` applies the same files.
+If Prisma's own engine cannot be downloaded on a machine, `npm run migrate:sql --prefix backend` applies the same files.
 
 ### On the Business plan instead
 
@@ -62,17 +62,17 @@ Follow `DEPLOY-HOSTINGER-VERCEL.md`: website and API on Hostinger, admin panel o
 | MSG91, Webhook (New), On Report Received | `https://api.hellokakinada.in/v1/webhooks/msg91` with header `x-webhook-secret` |
 | Razorpay, Webhooks: `payment.captured`, `payment.failed`, `refund.processed`, `refund.failed` | `https://api.hellokakinada.in/v1/webhooks/payments` |
 | Meta, WhatsApp, Webhooks: `messages`, `message_template_status_update`, `message_template_quality_update`, `phone_number_quality_update`, `account_update` | `https://api.hellokakinada.in/v1/webhooks/whatsapp` |
-| Google Sheet | Follow the five lines at the top of `deploy/google-sheets/Code.gs` |
+| Google Sheet | Follow the five lines at the top of `backend/deploy/google-sheets/Code.gs` |
 
 Open **Integrations** in the admin panel and press **Check now** on each. Only then is it proven. Pay once with Razorpay test keys, refund it, then switch to live keys.
 
-Photos to Cloudflare R2: fill in the `S3_…` values, run `npm run photos:move -w apps/api`, then set `STORAGE_PROVIDER=s3` and restart.
+Photos to Cloudflare R2: fill in the `S3_…` values, run `npm run photos:move --prefix backend`, then set `STORAGE_PROVIDER=s3` and restart.
 
 ## 5. Bring the WordPress data over (rehearsal)
 
 1. In hPanel, download the newest database backup of the live site (the largest one listed for hellokakinada.in) and the folder `wp-content/uploads`. This only reads from the live site.
 2. Load it into a separate database on the VPS: `gunzip -c backup.sql.gz | mysql wp_copy`.
-3. Look first: `WP_DATABASE_URL=mysql://…/wp_copy npm run import:wp -w apps/api -- --inspect`. It lists every field the site really uses, every unusual table, and saves old code snippets. The popup and the Google Sheet address may be among them.
+3. Look first: `WP_DATABASE_URL=mysql://…/wp_copy npm run import:wp --prefix backend -- --inspect`. It lists every field the site really uses, every unusual table, and saves old code snippets. The popup and the Google Sheet address may be among them.
 4. Import: add `WP_UPLOADS=/srv/hk/wp-uploads` and leave out `--inspect`. It ends with a table of counts and writes `import-report.json`. Every difference is explained there.
 5. Go through the listed issues, a few listings, and the dashboards.
 
@@ -81,7 +81,7 @@ To start over, drop the new database and repeat. The WordPress copy is never cha
 ## 6. Prove the old addresses
 
 ```bash
-npm run check:urls -w apps/api -- https://hellokakinada.in/sitemap_index.xml https://new.hellokakinada.in
+npm run check:urls --prefix backend -- https://hellokakinada.in/sitemap_index.xml https://new.hellokakinada.in
 ```
 
 Every broken address must be fixed or given a redirect under Pages and redirects.
@@ -98,17 +98,17 @@ Every broken address must be fixed or given a redirect under Pages and redirects
 
 ## 8. Every day after
 
-- `deploy/backup.sh` every night from cron, copied off the server. `deploy/restore-check.sh` once a month.
+- `backend/deploy/backup.sh` every night from cron, copied off the server. `backend/deploy/restore-check.sh` once a month.
 - Watch `https://api.hellokakinada.in/health` with any uptime service.
 - The Integrations page turns red if background work stops.
-- Updating: back up, `npm ci`, `npm run generate`, `npm run migrate`, build, `pm2 reload all`.
+- Updating: back up, `npm ci` in each folder, `npm run generate`, `npm run migrate`, build, `pm2 reload all`.
 
 ## 9. The apps
 
 You need Google Play and Apple developer accounts, an Expo account, and a Firebase project for Android alerts.
 
 ```bash
-cd apps/mobile && npm ci && npx eas-cli login && npx eas-cli init
+cd app && npm ci && npx eas-cli login && npx eas-cli init
 npx eas-cli build --platform android     # then ios
 ```
 

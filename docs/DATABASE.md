@@ -1,6 +1,6 @@
 # Database
 
-Made by `node docs/make-database.mjs` from `apps/api/prisma/schema.prisma`. 57 tables, 53 links.
+Made by `node docs/make-database.mjs` from `backend/prisma/schema.prisma`. 57 tables, 53 links.
 
 Money is stored in paise. Dates are stored in UTC. Payment, consent, campaign and audit rows are never deleted with their owner (Restrict).
 
